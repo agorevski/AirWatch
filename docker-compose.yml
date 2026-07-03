@@ -1,0 +1,102 @@
+# AirWatch Docker deployment.
+# Copy .env.example to .env and config.example.yaml to config.yaml before `docker compose up`.
+# The default backend process runs the engine, REST API, and configured notifier.
+
+x-airwatch-env-file: &airwatch-env-file
+  - path: .env
+    required: false
+
+x-airwatch-environment: &airwatch-environment
+  PYTHONUNBUFFERED: "1"
+  DATABASE_URL: ${DATABASE_URL:-postgresql://airwatch:airwatch@postgres:5432/airwatch}
+  REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+
+x-airwatch-volumes: &airwatch-volumes
+  - ./config.yaml:/app/config.yaml:ro
+  - snapshots:/app/snapshots
+
+services:
+  postgres:
+    # Reliable PostGIS base for geospatial queries. TimescaleDB can be layered later
+    # (or swapped to a TimescaleDB + PostGIS image) if hypertables are required.
+    image: postgis/postgis:16-3.4
+    restart: unless-stopped
+    env_file: *airwatch-env-file
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-airwatch}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-airwatch}
+      POSTGRES_DB: ${POSTGRES_DB:-airwatch}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./airwatch/db/schema.sql:/docker-entrypoint-initdb.d/00-airwatch-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-airwatch} -d $${POSTGRES_DB:-airwatch}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - airwatch
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - airwatch
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: airwatch:local
+    restart: unless-stopped
+    command: python -m airwatch run --config /app/config.yaml
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file: *airwatch-env-file
+    environment: *airwatch-environment
+    volumes: *airwatch-volumes
+    ports:
+      - "${AIRWATCH_API_PORT:-8000}:8000"
+    networks:
+      - airwatch
+
+  discord-bot:
+    # Optional split Discord worker. Do not enable this unless you intentionally
+    # want a separate process; by default backend runs the configured notifier.
+    profiles: ["discord"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: airwatch:local
+    restart: unless-stopped
+    command: python -m airwatch run --config /app/config.yaml --notifier discord
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file: *airwatch-env-file
+    environment: *airwatch-environment
+    volumes: *airwatch-volumes
+    networks:
+      - airwatch
+
+networks:
+  airwatch:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  redis-data:
+  snapshots:

@@ -1,0 +1,110 @@
+# ---------------------------------------------------------------------------
+# AirWatch example configuration.
+# Copy to config.yaml and edit. Secrets should come from environment variables
+# (use the literal value ENV or a ${VAR} placeholder).
+# ---------------------------------------------------------------------------
+
+provider:
+  # type: adsbexchange | dump1090 | mock
+  # `mock` requires no external services and is the default for local testing.
+  type: mock
+  poll_interval_seconds: 30
+  # Provider-specific options live here, e.g. for adsbexchange:
+  # api_key: ${ADSBX_API_KEY}
+  # For dump1090/readsb/tar1090:
+  # url: http://localhost:8080/data/aircraft.json
+  # For mock: scenario file or synthetic pattern
+  scenario: synthetic   # synthetic | <path-to-jsonl>
+
+# Notifier: console (no Discord needed) or discord.
+notifier: console
+
+discord:
+  enabled: false
+  bot_token: ENV          # reads DISCORD_BOT_TOKEN
+  channel_id: ENV         # reads DISCORD_CHANNEL_ID
+  digest_hour_utc: 13
+  # command_guild_id: "123456789012345678"   # faster slash-command sync in one guild
+
+database:
+  enabled: false          # set true to persist to Postgres
+  dsn: ENV                # reads DATABASE_URL, e.g. postgresql://airwatch:pw@postgres:5432/airwatch
+
+redis:
+  url: ENV                # reads REDIS_URL; falls back to redis://localhost:6379/0
+  track_ttl_seconds: 86400
+
+suppression:
+  same_alert: 60m
+  same_aircraft: 30m
+
+night_hours:
+  start: "23:00"
+  end: "05:00"
+
+api:
+  host: 0.0.0.0
+  port: 8000
+
+# Interactive live-map web UI (Leaflet). Shows aircraft + geofences in real time.
+map:
+  enabled: true
+  # host: "tailscale" binds only the Tailscale interface (tailnet-only access);
+  # use an explicit IP, or 0.0.0.0 for all interfaces.
+  host: tailscale
+  interface: tailscale0
+  port: 7111
+  refresh_seconds: 5
+
+geofences:
+  - name: Home
+    lat: 47.61
+    lon: -122.33
+    radius_miles: 10
+  - name: OysterProperty
+    polygon:
+      - [47.70, -122.40]
+      - [47.72, -122.40]
+      - [47.72, -122.37]
+      - [47.70, -122.37]
+
+detectors:
+  repeated_passes: true
+  circular_orbit: true
+  racetrack: true
+  hover: true
+  low_altitude: true
+  long_dwell: true
+  night_activity: true
+  unknown_aircraft: true
+
+# Optional per-detector tuning. Defaults are sensible; override as needed.
+detector_options:
+  repeated_passes:
+    min_crossings: 3
+  circular_orbit:
+    max_radius_miles: 3.0
+    min_coverage_degrees: 270
+  hover:
+    max_speed_kt: 25
+    radius_miles: 0.5
+    min_duration_minutes: 20
+  low_altitude:
+    max_altitude_ft: 2500
+    max_speed_kt: 120
+    min_duration_minutes: 15
+  long_dwell:
+    thresholds_minutes: [30, 60, 120]
+
+enrichment:
+  faa:
+    enabled: false
+    # csv_path: data/faa_registry.csv
+  opensky:
+    enabled: false
+
+# Known-benign aircraft (ICAO hex or registration). Detections for these are
+# annotated and de-prioritised (e.g. local news helicopters, medevac, Coast Guard).
+whitelist:
+  - aabbcc   # example ICAO hex
+  - N911LF   # example registration

@@ -1,0 +1,15 @@
+# Runtime dependencies (see pyproject.toml for the authoritative list).
+PyYAML>=6.0
+aiohttp>=3.9
+redis>=5.0
+asyncpg>=0.29
+fastapi>=0.110
+uvicorn[standard]>=0.29
+pydantic>=2.6
+discord.py>=2.3
+matplotlib>=3.8
+numpy>=1.26
+
+# Optional map basemaps
+# contextily>=1.5
+# folium>=0.16

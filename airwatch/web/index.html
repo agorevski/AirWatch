@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>AirWatch Live Map</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+  <style>
+    html, body { height: 100%; margin: 0; font-family: system-ui, -apple-system, sans-serif; }
+    #map { position: absolute; inset: 0; }
+    #panel {
+      position: absolute; z-index: 1000; top: 10px; right: 10px; width: 280px; max-height: 80vh;
+      overflow-y: auto; background: rgba(20, 22, 28, 0.92); color: #e8eaed; border-radius: 10px;
+      padding: 10px 12px; font-size: 13px; box-shadow: 0 2px 10px rgba(0,0,0,0.4);
+    }
+    #panel h1 { font-size: 15px; margin: 0 0 6px; display: flex; align-items: center; gap: 6px; }
+    #panel .meta { color: #9aa0a6; font-size: 11px; margin-bottom: 8px; }
+    #panel .stat { display: flex; justify-content: space-between; margin: 2px 0; }
+    #panel h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: #9aa0a6;
+      margin: 12px 0 4px; }
+    .det { border-left: 3px solid #f5a623; padding: 4px 6px; margin: 4px 0; background: rgba(255,255,255,0.04);
+      border-radius: 4px; }
+    .det .t { font-weight: 600; }
+    .det .s { color: #b9bcc2; font-size: 11px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #34a853; display: inline-block; }
+    .dot.stale { background: #ea4335; }
+    .plane { font-size: 18px; line-height: 18px; text-shadow: 0 0 3px #000; transform-origin: 50% 50%; }
+    @media (max-width: 600px) { #panel { width: 46vw; font-size: 12px; } }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div id="panel">
+    <h1><span id="health" class="dot"></span> AirWatch</h1>
+    <div class="meta" id="updated">connecting…</div>
+    <div class="stat"><span>Aircraft tracked</span><strong id="ac-count">0</strong></div>
+    <div class="stat"><span>Geofences</span><strong id="gf-count">0</strong></div>
+    <h2>Recent detections</h2>
+    <div id="dets"><div class="meta">none yet</div></div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+          integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script>
+    const map = L.map('map', { zoomControl: true }).setView([47.6, -122.3], 10);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 18, attribution: '&copy; OpenStreetMap'
+    }).addTo(map);
+
+    const geofenceLayer = L.layerGroup().addTo(map);
+    const aircraftLayer = L.layerGroup().addTo(map);
+    let fittedOnce = false;
+    let refreshMs = 5000;
+
+    function planeIcon(heading) {
+      const rot = (heading == null ? 0 : heading);
+      return L.divIcon({
+        className: '',
+        html: `<div class="plane" style="transform: rotate(${rot}deg)">\u2708\uFE0F</div>`,
+        iconSize: [18, 18], iconAnchor: [9, 9]
+      });
+    }
+
+    function fmt(v, suffix) { return (v == null ? '—' : v + (suffix || '')); }
+
+    function drawGeofences(geofences) {
+      geofenceLayer.clearLayers();
+      const bounds = [];
+      for (const gf of geofences) {
+        if (gf.kind === 'radius' && gf.center) {
+          const c = [gf.center.lat, gf.center.lon];
+          const circle = L.circle(c, {
+            radius: (gf.radius_miles || 0) * 1609.34,
+            color: '#4285f4', weight: 2, fillColor: '#4285f4', fillOpacity: 0.06
+          }).addTo(geofenceLayer);
+          circle.bindTooltip(gf.name, { permanent: false });
+          bounds.push(circle.getBounds());
+        } else if (gf.polygon && gf.polygon.length >= 3) {
+          const poly = L.polygon(gf.polygon, {
+            color: '#4285f4', weight: 2, fillColor: '#4285f4', fillOpacity: 0.06
+          }).addTo(geofenceLayer);
+          poly.bindTooltip(gf.name, { permanent: false });
+          bounds.push(poly.getBounds());
+        }
+      }
+      if (!fittedOnce && bounds.length) {
+        let b = bounds[0];
+        for (let i = 1; i < bounds.length; i++) b = b.extend(bounds[i]);
+        map.fitBounds(b.pad(0.3));
+        fittedOnce = true;
+      }
+    }
+
+    function drawAircraft(aircraft) {
+      aircraftLayer.clearLayers();
+      for (const ac of aircraft) {
+        const m = L.marker([ac.lat, ac.lon], { icon: planeIcon(ac.heading) }).addTo(aircraftLayer);
+        const label = (ac.callsign || ac.icao || '').trim();
+        const inside = (ac.geofences && ac.geofences.length) ? ` \u2022 in ${ac.geofences.join(', ')}` : '';
+        m.bindPopup(
+          `<b>${label}</b>${inside}<br/>` +
+          `ICAO: ${ac.icao}<br/>` +
+          `Reg: ${fmt(ac.registration)} \u2022 Type: ${fmt(ac.aircraft_type)}<br/>` +
+          `Alt: ${fmt(ac.altitude_ft, ' ft')} \u2022 Spd: ${fmt(ac.ground_speed_kt, ' kt')}<br/>` +
+          `Hdg: ${fmt(ac.heading, '\u00b0')}`
+        );
+        if (label) m.bindTooltip(label, { permanent: false, direction: 'top' });
+      }
+    }
+
+    function drawDetections(dets) {
+      const el = document.getElementById('dets');
+      if (!dets || !dets.length) { el.innerHTML = '<div class="meta">none yet</div>'; return; }
+      el.innerHTML = dets.slice(0, 25).map(d =>
+        `<div class="det"><div class="t">${d.type} \u2014 ${d.confidence}%</div>` +
+        `<div class="s">${(d.callsign || d.icao)} @ ${d.geofence || '—'}</div></div>`
+      ).join('');
+    }
+
+    async function tick() {
+      const health = document.getElementById('health');
+      try {
+        const res = await fetch('/api/state', { cache: 'no-store' });
+        const data = await res.json();
+        refreshMs = Math.max(1000, (data.refresh_seconds || 5) * 1000);
+        drawGeofences(data.geofences || []);
+        drawAircraft(data.aircraft || []);
+        drawDetections(data.detections || []);
+        document.getElementById('ac-count').textContent = (data.aircraft || []).length;
+        document.getElementById('gf-count').textContent = (data.geofences || []).length;
+        document.getElementById('updated').textContent =
+          'updated ' + new Date(data.now).toLocaleTimeString();
+        health.classList.remove('stale');
+      } catch (e) {
+        health.classList.add('stale');
+        document.getElementById('updated').textContent = 'disconnected — retrying…';
+      } finally {
+        setTimeout(tick, refreshMs);
+      }
+    }
+    tick();
+  </script>
+</body>
+</html>

@@ -1,0 +1,76 @@
+"""Shared helpers for detector implementations."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+from ..models import Detection, TrackPoint, clamp_confidence
+from .base import DetectionContext, Detector
+
+_MISSING = object()
+
+
+class ConfiguredDetector(Detector):
+    """Detector base with optional registry-provided configuration."""
+
+    def __init__(self, options: dict[str, Any] | None = None) -> None:
+        self.options = options or {}
+
+    def _opt(self, ctx: DetectionContext, key: str, default: Any) -> Any:
+        direct = ctx.options.get(key, _MISSING)
+        if direct is not _MISSING:
+            return direct
+
+        nested = ctx.options.get(self.name)
+        if isinstance(nested, dict) and key in nested:
+            return nested[key]
+
+        return self.options.get(key, default)
+
+
+def build_detection(
+    ctx: DetectionContext,
+    detector: Detector,
+    confidence: float,
+    title: str,
+    summary: str,
+    metadata: dict[str, Any],
+    points: Sequence[TrackPoint] | None = None,
+) -> Detection | None:
+    """Create a standard Detection populated from the relevant track points."""
+
+    source = list(points) if points is not None else ctx.track.points
+    if not source:
+        return None
+
+    adjusted_confidence = confidence
+    result_metadata = dict(metadata)
+    if ctx.is_whitelisted:
+        adjusted_confidence *= 0.55
+        result_metadata["whitelisted"] = True
+
+    first = source[0]
+    last = source[-1]
+    return Detection(
+        detection_type=detector.name,
+        icao=ctx.track.icao,
+        confidence=clamp_confidence(adjusted_confidence),
+        first_seen=first.timestamp,
+        last_seen=last.timestamp,
+        geofence_name=ctx.geofence.name,
+        callsign=ctx.track.callsign,
+        registration=ctx.track.registration,
+        latitude=last.latitude,
+        longitude=last.longitude,
+        altitude_ft=last.altitude_ft,
+        title=title,
+        summary=summary,
+        metadata=result_metadata,
+    )
+
+
+def points_inside_geofence(ctx: DetectionContext) -> list[TrackPoint]:
+    """Return track points located inside the context geofence."""
+
+    return [p for p in ctx.track.points if ctx.geofence.contains(p.latitude, p.longitude)]

@@ -1,0 +1,42 @@
+# Version control and local environments
+.git/
+.gitignore
+.venv/
+venv/
+env/
+
+# Python caches and build outputs
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Test and tooling artifacts
+.tox/
+.nox/
+.cache/
+test-results/
+coverage.xml
+
+# Runtime outputs and generated media
+snapshots/
+logs/
+*.log
+*.png
+*.jpg
+*.jpeg
+*.gif
+
+# Local secrets/config; compose mounts config.yaml explicitly at runtime
+.env
+.env.*
+!.env.example
+config.yaml
