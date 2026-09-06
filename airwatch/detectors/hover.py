@@ -6,7 +6,7 @@ from collections.abc import Sequence
 
 from ..geo import haversine_miles
 from ..models import Detection, TrackPoint, clamp_confidence
-from ._common import ConfiguredDetector, build_detection
+from ._common import ConfiguredDetector, build_detection, split_by_observation_gap
 from .base import DetectionContext
 
 
@@ -22,15 +22,17 @@ class HoverDetector(ConfiguredDetector):
         max_speed_kt = float(self._opt(ctx, "max_speed_kt", 25.0))
         radius_miles = float(self._opt(ctx, "radius_miles", 0.5))
         min_duration_minutes = float(self._opt(ctx, "min_duration_minutes", 20.0))
+        gap_limit = self._opt(ctx, "max_observation_gap_seconds", None)
 
         best: tuple[list[TrackPoint], float, float, float] | None = None
-        for segment in self._low_speed_segments(ctx.track.points, max_speed_kt):
-            candidate = self._best_tight_run(segment, radius_miles)
-            if candidate is None:
-                continue
-            run, duration, observed_radius, avg_speed = candidate
-            if best is None or duration > best[1]:
-                best = (run, duration, observed_radius, avg_speed)
+        for temporal_segment in split_by_observation_gap(ctx.track.points, gap_limit):
+            for segment in self._low_speed_segments(temporal_segment, max_speed_kt):
+                candidate = self._best_tight_run(segment, radius_miles)
+                if candidate is None:
+                    continue
+                run, duration, observed_radius, avg_speed = candidate
+                if best is None or duration > best[1]:
+                    best = (run, duration, observed_radius, avg_speed)
 
         if best is None:
             return []

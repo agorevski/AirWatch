@@ -53,6 +53,8 @@ class InMemoryTrackStore(TrackStore):
         key = icao.strip().lower()
         self._prune_icao(key)
         window = self.ttl_seconds if window_seconds is None else window_seconds
+        if window > 0:
+            window = min(window, self.ttl_seconds)
         cutoff = utcnow() - timedelta(seconds=window)
         points = [p for p in self._points.get(key, []) if _utc(p.timestamp) >= cutoff]
         latest = self._latest.get(key)
@@ -66,7 +68,8 @@ class InMemoryTrackStore(TrackStore):
     async def list_active(self, within_seconds: int = 300) -> list[str]:
         """Return ICAOs with a recent position."""
         self.prune_now()
-        cutoff = utcnow() - timedelta(seconds=within_seconds)
+        window = min(within_seconds, self.ttl_seconds) if within_seconds > 0 else within_seconds
+        cutoff = utcnow() - timedelta(seconds=window)
         active: list[tuple[datetime, str]] = []
         for icao, points in self._points.items():
             if points and _utc(points[-1].timestamp) >= cutoff:

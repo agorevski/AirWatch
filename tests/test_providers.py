@@ -6,6 +6,7 @@ import pytest
 
 from airwatch.config import ProviderConfig
 from airwatch.providers.adsbexchange import AdsbExchangeProvider, parse_adsb_aircraft
+from airwatch.providers.base import ProviderPayloadError
 from airwatch.providers.dump1090 import Dump1090Provider
 from airwatch.providers.factory import build_provider
 from airwatch.providers.mock import MockProvider, synthetic_aircraft, write_sample_scenario
@@ -112,3 +113,68 @@ def test_dump1090_parser_uses_adsb_schema_and_ground_altitude():
     assert aircraft[0].icao == "def456"
     assert aircraft[0].altitude_ft == 0
     assert aircraft[0].source == "dump1090"
+
+
+@pytest.mark.parametrize("payload", [[], {"ac": []}, {"aircraft": []}])
+def test_adsb_parser_accepts_valid_empty_envelopes(payload):
+    assert parse_adsb_aircraft(payload, source="test") == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [None, "invalid", {}, {"error": "unavailable"}, {"ac": None}, {"aircraft": {}}],
+)
+def test_adsb_parser_rejects_invalid_envelopes_without_echoing_payload(payload):
+    with pytest.raises(ProviderPayloadError) as exc_info:
+        parse_adsb_aircraft(payload, source="test")
+
+    assert "unavailable" not in str(exc_info.value)
+    assert repr(payload) not in str(exc_info.value)
+
+
+def test_adsb_parser_preserves_ac_precedence_and_skips_invalid_rows():
+    valid = {"hex": "ABC123", "lat": 47.61, "lon": -122.33}
+    payload = {"ac": [valid, "invalid", {"hex": "NOPOS"}], "aircraft": []}
+    assert [aircraft.icao for aircraft in parse_adsb_aircraft(payload, source="test")] == [
+        "abc123"
+    ]
+
+    with pytest.raises(ProviderPayloadError, match="'ac'"):
+        parse_adsb_aircraft({"ac": None, "aircraft": [valid]}, source="test")
+
+
+class _FakeResponse:
+    def __init__(self, payload):
+        self.payload = payload
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return None
+
+    def raise_for_status(self):
+        return None
+
+    async def json(self, **kwargs):
+        return self.payload
+
+
+class _FakeSession:
+    closed = False
+
+    def __init__(self, payload):
+        self.payload = payload
+
+    def get(self, *args, **kwargs):
+        return _FakeResponse(self.payload)
+
+
+@pytest.mark.parametrize(
+    "provider",
+    [AdsbExchangeProvider({}), Dump1090Provider({})],
+)
+async def test_http_providers_propagate_invalid_envelope(provider):
+    provider._session = _FakeSession({"error": "unavailable"})
+    with pytest.raises(ProviderPayloadError):
+        await provider.get_aircraft()

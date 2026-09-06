@@ -16,21 +16,41 @@ from .suppression import AlertSuppressor
 
 logger = logging.getLogger("airwatch.notifications")
 
+_discord: Any
+_app_commands: Any
+_commands: Any
 try:  # pragma: no cover - exercised when discord.py is installed.
-    import discord
-    from discord import app_commands
-    from discord.ext import commands
+    import discord as _discord
+    from discord import app_commands as _app_commands
+    from discord.ext import commands as _commands
 except ImportError:  # pragma: no cover - keeps imports safe without discord.py.
-    discord = None
-    app_commands = None
-    commands = None
+    _discord = None
+    _app_commands = None
+    _commands = None
+
+discord: Any = _discord
+app_commands: Any = _app_commands
+commands: Any = _commands
 
 MaybeAwaitable = Awaitable[Any] | Any
 
 
+class CommandUnavailable(RuntimeError):
+    """Raised when a Discord command has no configured service implementation."""
+
+    def __init__(self, operation: str) -> None:
+        super().__init__(f"{operation} is unavailable")
+        self.operation = operation
+
+
 @dataclass(slots=True)
 class BotServices:
-    """Handles/callables used by Discord slash commands."""
+    """Handles/callables used by Discord slash commands.
+
+    A configured read operation may return ``None`` or an empty collection when
+    it has no results. Mutation callbacks may return ``None`` after successful
+    completion and must raise when they fail.
+    """
 
     track_store: Any = None
     repository: Any = None
@@ -150,18 +170,33 @@ class DiscordNotifier(Notifier):
     def _register_commands(self, bot: Any) -> None:
         @bot.tree.command(name="aircraft", description="Look up latest aircraft state")
         async def aircraft(interaction: Any, icao_or_reg: str) -> None:
-            result = await self._lookup_aircraft(icao_or_reg)
-            await _reply(interaction, _format_object(result, empty="No aircraft found."))
+            await _execute_command(
+                interaction,
+                "Aircraft lookup",
+                lambda: self._lookup_aircraft(icao_or_reg),
+                lambda result: _format_object(result, empty="No aircraft found."),
+            )
 
         @bot.tree.command(name="nearby", description="List active aircraft in geofences")
         async def nearby(interaction: Any) -> None:
-            result = await self._nearby()
-            await _reply(interaction, _format_sequence(result, empty="No active nearby aircraft."))
+            await _execute_command(
+                interaction,
+                "Nearby-aircraft lookup",
+                self._nearby,
+                lambda result: _format_sequence(
+                    result, empty="No active nearby aircraft."
+                ),
+            )
 
         @bot.tree.command(name="detections", description="List recent detections")
         async def detections(interaction: Any, type: str | None = None, limit: int = 10) -> None:
-            result = await self._recent_detections(type, max(1, min(limit, 25)))
-            await _reply(interaction, _format_sequence(result, empty="No recent detections."))
+            clamped_limit = max(1, min(limit, 25))
+            await _execute_command(
+                interaction,
+                "Detection lookup",
+                lambda: self._recent_detections(type, clamped_limit),
+                lambda result: _format_sequence(result, empty="No recent detections."),
+            )
 
         geofence = app_commands.Group(name="geofence", description="Manage geofences")
 
@@ -173,15 +208,25 @@ class DiscordNotifier(Notifier):
             longitude: float,
             radius_miles: float,
         ) -> None:
-            result = await self._create_geofence(name, latitude, longitude, radius_miles)
-            await _reply(interaction, _format_object(result, empty=f"Created geofence {name}."))
+            await _execute_command(
+                interaction,
+                "Geofence creation",
+                lambda: self._create_geofence(name, latitude, longitude, radius_miles),
+                lambda result: _format_object(
+                    result, empty=f"Created geofence {name}."
+                ),
+            )
 
         watchlist = app_commands.Group(name="watchlist", description="Manage watchlist")
 
         @watchlist.command(name="add", description="Add an aircraft identifier to the watchlist")
         async def watchlist_add(interaction: Any, id: str) -> None:
-            result = await self._add_watchlist(id)
-            await _reply(interaction, _format_object(result, empty=f"Added {id}."))
+            await _execute_command(
+                interaction,
+                "Watchlist update",
+                lambda: self._add_watchlist(id),
+                lambda result: _format_object(result, empty=f"Added {id}."),
+            )
 
         bot.tree.add_command(geofence)
         bot.tree.add_command(watchlist)
@@ -223,6 +268,7 @@ class DiscordNotifier(Notifier):
         return await _invoke_first(
             (self.services.track_store, self.services.repository),
             ("find_aircraft", "get_aircraft", "get_latest", "lookup"),
+            "Aircraft lookup",
             query,
         )
 
@@ -232,6 +278,7 @@ class DiscordNotifier(Notifier):
         return await _invoke_first(
             (self.services.geofences, self.services.track_store, self.services.repository),
             ("list_nearby", "nearby", "active_aircraft", "list_active"),
+            "Nearby-aircraft lookup",
         )
 
     async def _recent_detections(self, detection_type: str | None, limit: int) -> Any:
@@ -240,6 +287,7 @@ class DiscordNotifier(Notifier):
         return await _invoke_first(
             (self.services.repository,),
             ("list_detections", "recent_detections", "get_recent_detections"),
+            "Detection lookup",
             detection_type,
             limit,
         )
@@ -258,6 +306,7 @@ class DiscordNotifier(Notifier):
         return await _invoke_first(
             (self.services.geofences, self.services.repository),
             ("create_geofence", "create_radius", "add_radius"),
+            "Geofence creation",
             name,
             latitude,
             longitude,
@@ -270,6 +319,7 @@ class DiscordNotifier(Notifier):
         return await _invoke_first(
             (self.services.watchlist, self.services.repository),
             ("add_watchlist", "add", "watchlist_add"),
+            "Watchlist update",
             aircraft_id,
         )
 
@@ -280,7 +330,12 @@ async def _maybe_await(value: MaybeAwaitable) -> Any:
     return value
 
 
-async def _invoke_first(handles: Sequence[Any], method_names: Sequence[str], *args: Any) -> Any:
+async def _invoke_first(
+    handles: Sequence[Any],
+    method_names: Sequence[str],
+    operation: str,
+    *args: Any,
+) -> Any:
     for handle in handles:
         if handle is None:
             continue
@@ -288,7 +343,22 @@ async def _invoke_first(handles: Sequence[Any], method_names: Sequence[str], *ar
             method = getattr(handle, method_name, None)
             if callable(method):
                 return await _maybe_await(method(*args))
-    return None
+    raise CommandUnavailable(operation)
+
+
+async def _execute_command(
+    interaction: Any,
+    operation: str,
+    invoke: Callable[[], MaybeAwaitable],
+    format_result: Callable[[Any], str],
+) -> None:
+    await interaction.response.defer()
+    try:
+        result = await _maybe_await(invoke())
+    except CommandUnavailable:
+        await _reply(interaction, f"{operation} is unavailable in this configuration.")
+        return
+    await _reply(interaction, format_result(result))
 
 
 async def _reply(interaction: Any, content: str) -> None:

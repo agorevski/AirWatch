@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 import aiohttp
 
 from ..models import Aircraft, utcnow
-from .base import AircraftProvider
+from .base import AircraftProvider, ProviderPayloadError
 
 DEFAULT_BASE_URL = "https://adsbexchange-com1.p.rapidapi.com/v2"
 
@@ -47,9 +47,20 @@ def _payload_aircraft(payload: Any) -> list[Any]:
     if isinstance(payload, list):
         return payload
     if not isinstance(payload, dict):
-        return []
-    aircraft = payload.get("ac", payload.get("aircraft", []))
-    return aircraft if isinstance(aircraft, list) else []
+        raise ProviderPayloadError(
+            "expected an aircraft array or an object containing an aircraft array"
+        )
+    if "ac" in payload:
+        aircraft = payload["ac"]
+        if isinstance(aircraft, list):
+            return aircraft
+        raise ProviderPayloadError("expected 'ac' to contain an aircraft array")
+    if "aircraft" in payload:
+        aircraft = payload["aircraft"]
+        if isinstance(aircraft, list):
+            return aircraft
+        raise ProviderPayloadError("expected 'aircraft' to contain an aircraft array")
+    raise ProviderPayloadError("expected an object containing 'ac' or 'aircraft' array")
 
 
 def _parse_aircraft(raw: Any, *, source: str, require_position: bool) -> Aircraft | None:
@@ -81,7 +92,7 @@ def _parse_aircraft(raw: Any, *, source: str, require_position: bool) -> Aircraf
 
 
 def parse_adsb_aircraft(payload: Any, *, source: str, require_position: bool = True) -> list[Aircraft]:
-    """Parse ADS-B JSON payloads into aircraft state vectors."""
+    """Parse a valid ADS-B envelope, skipping invalid individual aircraft rows."""
     return [
         aircraft
         for raw in _payload_aircraft(payload)

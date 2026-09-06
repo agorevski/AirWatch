@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC
+
 from ..models import Detection, TrackPoint, clamp_confidence
 from ._common import ConfiguredDetector, build_detection, points_inside_geofence
 from .base import DetectionContext
@@ -47,7 +49,14 @@ class NightActivityDetector(ConfiguredDetector):
 
     @staticmethod
     def _is_night_hour(point: TrackPoint, ctx: DetectionContext) -> bool:
-        hour = point.timestamp.hour
+        timestamp = point.timestamp
+        # Naive timestamps remain supported and are interpreted as UTC.
+        utc_timestamp = (
+            timestamp.replace(tzinfo=UTC)
+            if timestamp.tzinfo is None
+            else timestamp.astimezone(UTC)
+        )
+        hour = utc_timestamp.hour
         start = ctx.night_start_hour % 24
         end = ctx.night_end_hour % 24
         if start == end:

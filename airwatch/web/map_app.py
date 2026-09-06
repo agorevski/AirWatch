@@ -42,6 +42,8 @@ async def _collect_state(engine: DetectionEngine, config: AirWatchConfig) -> dic
         ac = await store.get_latest(icao)
         if ac is None or not ac.has_position:
             continue
+        assert ac.latitude is not None
+        assert ac.longitude is not None
         inside = [f.name for f in fences if f.contains(ac.latitude, ac.longitude)]
         aircraft.append(
             {

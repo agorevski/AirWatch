@@ -42,6 +42,7 @@ airwatch = "airwatch.main:main"
 include = ["airwatch*"]
 
 [tool.setuptools.package-data]
+"airwatch.db" = ["schema.sql"]
 "airwatch.web" = ["*.html"]
 
 [tool.pytest.ini_options]

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import time
 from typing import Any
@@ -18,6 +19,76 @@ import yaml
 from .geo import Geofence
 
 _ENV_PATTERN = re.compile(r"\$\{([A-Z0-9_]+)\}")
+_INTEGER_PATTERN = re.compile(r"[+-]?\d+")
+
+
+class ConfigError(ValueError):
+    """Raised when configuration has an invalid shape or core value."""
+
+
+def _mapping(value: Any, field_name: str) -> dict[str, Any]:
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise ConfigError(f"{field_name} must be a mapping")
+    return dict(value)
+
+
+def _boolean(value: Any, field_name: str, default: bool) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized == "true":
+            return True
+        if normalized == "false":
+            return False
+    raise ConfigError(f"{field_name} must be true or false")
+
+
+def _bounded_integer(
+    value: Any, field_name: str, default: int, minimum: int, maximum: int | None = None
+) -> int:
+    if value is None:
+        result = default
+    elif isinstance(value, bool):
+        raise ConfigError(f"{field_name} must be an integer")
+    elif isinstance(value, int):
+        result = value
+    elif isinstance(value, str) and _INTEGER_PATTERN.fullmatch(value.strip()):
+        result = int(value.strip())
+    else:
+        raise ConfigError(f"{field_name} must be an integer")
+
+    requirement = f"at least {minimum}" if maximum is None else f"between {minimum} and {maximum}"
+    if result < minimum or (maximum is not None and result > maximum):
+        raise ConfigError(f"{field_name} must be {requirement}")
+    return result
+
+
+def _nonblank_string(value: Any, field_name: str, default: str) -> str:
+    if value is None:
+        return default
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(f"{field_name} must be a nonblank string")
+    return value
+
+
+def _optional_identifier(value: Any, field_name: str) -> str | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise ConfigError(f"{field_name} must be a positive decimal identifier")
+    if isinstance(value, int):
+        if value > 0:
+            return str(value)
+    elif isinstance(value, str):
+        normalized = value.strip()
+        if normalized.isdecimal() and int(normalized) > 0:
+            return str(int(normalized))
+    raise ConfigError(f"{field_name} must be a positive decimal identifier")
 
 
 def _expand_env(value: Any) -> Any:
@@ -128,83 +199,116 @@ class AirWatchConfig:
         return bool(self.detectors.get(name, default))
 
 
-def _geofences_from_raw(raw: list[dict[str, Any]]) -> list[Geofence]:
+def _geofences_from_raw(raw: Any) -> list[Geofence]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ConfigError("geofences must be a list")
+
     fences: list[Geofence] = []
-    for item in raw or []:
-        center = item.get("center") or {}
-        fences.append(
-            Geofence(
-                name=item["name"],
-                center_lat=item.get("lat", center.get("lat")),
-                center_lon=item.get("lon", center.get("lon")),
-                radius_miles=item.get("radius_miles"),
-                polygon=[tuple(p) for p in item.get("polygon") or []],
+    for index, item in enumerate(raw):
+        if not isinstance(item, Mapping):
+            raise ConfigError(f"geofences[{index}] must be a mapping")
+        if "name" not in item:
+            raise ConfigError(f"geofences[{index}].name is required")
+        center = _mapping(item.get("center"), f"geofences[{index}].center")
+        polygon = item.get("polygon") or []
+        if not isinstance(polygon, list):
+            raise ConfigError(f"geofences[{index}].polygon must be a list")
+        try:
+            fences.append(
+                Geofence(
+                    name=str(item["name"]),
+                    center_lat=item.get("lat", center.get("lat")),
+                    center_lon=item.get("lon", center.get("lon")),
+                    radius_miles=item.get("radius_miles"),
+                    polygon=[
+                        tuple(vertex) if isinstance(vertex, (list, tuple)) else vertex
+                        for vertex in polygon
+                    ],
+                )
             )
-        )
+        except (TypeError, ValueError) as error:
+            raise ConfigError(f"geofences[{index}]: {error}") from error
     return fences
 
 
 def load_config(path: str | os.PathLike[str]) -> AirWatchConfig:
     """Load and validate an AirWatch config from a YAML file."""
     with open(path, encoding="utf-8") as fh:
-        raw = yaml.safe_load(fh) or {}
+        raw = yaml.safe_load(fh)
+    if raw is None:
+        raw = {}
     return config_from_dict(raw)
 
 
 def config_from_dict(raw: dict[str, Any]) -> AirWatchConfig:
     """Build an :class:`AirWatchConfig` from a raw dict (already parsed YAML)."""
+    raw = _mapping(raw, "root")
     raw = _expand_env(raw)
 
-    prov_raw = raw.get("provider") or {}
+    prov_raw = _mapping(raw.get("provider"), "provider")
     provider = ProviderConfig(
         type=prov_raw.get("type", "mock"),
         poll_interval_seconds=int(prov_raw.get("poll_interval_seconds", 30)),
         options={k: v for k, v in prov_raw.items() if k not in {"type", "poll_interval_seconds"}},
     )
 
-    disc_raw = raw.get("discord") or {}
+    disc_raw = _mapping(raw.get("discord"), "discord")
+    channel_id = _resolve_secret(disc_raw.get("channel_id"), "DISCORD_CHANNEL_ID")
     discord = DiscordConfig(
         bot_token=_resolve_secret(disc_raw.get("bot_token"), "DISCORD_BOT_TOKEN"),
-        channel_id=_resolve_secret(disc_raw.get("channel_id"), "DISCORD_CHANNEL_ID"),
-        enabled=bool(disc_raw.get("enabled", True)),
-        digest_hour_utc=int(disc_raw.get("digest_hour_utc", 13)),
-        command_guild_id=disc_raw.get("command_guild_id") or None,
+        channel_id=_optional_identifier(channel_id, "discord.channel_id") or "",
+        enabled=_boolean(disc_raw.get("enabled"), "discord.enabled", True),
+        digest_hour_utc=_bounded_integer(
+            disc_raw.get("digest_hour_utc"), "discord.digest_hour_utc", 13, 0, 23
+        ),
+        command_guild_id=_optional_identifier(
+            disc_raw.get("command_guild_id"), "discord.command_guild_id"
+        ),
     )
 
-    db_raw = raw.get("database") or {}
+    db_raw = _mapping(raw.get("database"), "database")
     database = DatabaseConfig(
         dsn=_resolve_secret(db_raw.get("dsn"), "DATABASE_URL"),
-        enabled=bool(db_raw.get("enabled", True)),
+        enabled=_boolean(db_raw.get("enabled"), "database.enabled", True),
     )
 
-    redis_raw = raw.get("redis") or {}
+    redis_raw = _mapping(raw.get("redis"), "redis")
     redis = RedisConfig(
         url=_resolve_secret(redis_raw.get("url"), "REDIS_URL") or "redis://localhost:6379/0",
         track_ttl_seconds=int(redis_raw.get("track_ttl_seconds", 24 * 3600)),
     )
 
-    sup_raw = raw.get("suppression") or {}
+    sup_raw = _mapping(raw.get("suppression"), "suppression")
     suppression = SuppressionConfig(
         same_alert_minutes=int(_minutes(sup_raw.get("same_alert"), 60)),
         same_aircraft_minutes=int(_minutes(sup_raw.get("same_aircraft"), 30)),
     )
 
-    night_raw = raw.get("night_hours") or (raw.get("detector_options", {}) or {}).get("night_activity", {})
+    detector_options = _mapping(raw.get("detector_options"), "detector_options")
+    night_raw = _mapping(raw.get("night_hours"), "night_hours")
+    if not night_raw:
+        night_raw = _mapping(detector_options.get("night_activity"), "detector_options.night_activity")
     night = NightHours(
         start=_parse_time(night_raw.get("start") if night_raw else None, time(23, 0)),
         end=_parse_time(night_raw.get("end") if night_raw else None, time(5, 0)),
     )
 
-    api_raw = raw.get("api") or {}
+    api_raw = _mapping(raw.get("api"), "api")
 
-    map_raw = raw.get("map") or {}
+    map_raw = _mapping(raw.get("map"), "map")
     map_cfg = MapConfig(
-        enabled=bool(map_raw.get("enabled", True)),
-        host=str(map_raw.get("host", "0.0.0.0")),
-        port=int(map_raw.get("port", 7111)),
-        interface=str(map_raw.get("interface", "tailscale0")),
-        refresh_seconds=int(map_raw.get("refresh_seconds", 5)),
+        enabled=_boolean(map_raw.get("enabled"), "map.enabled", True),
+        host=_nonblank_string(map_raw.get("host"), "map.host", "0.0.0.0"),
+        port=_bounded_integer(map_raw.get("port"), "map.port", 7111, 1, 65535),
+        interface=_nonblank_string(map_raw.get("interface"), "map.interface", "tailscale0"),
+        refresh_seconds=_bounded_integer(
+            map_raw.get("refresh_seconds"), "map.refresh_seconds", 5, 1
+        ),
     )
+    detectors = _mapping(raw.get("detectors"), "detectors")
+    enrichment = _mapping(raw.get("enrichment"), "enrichment")
 
     return AirWatchConfig(
         provider=provider,
@@ -213,13 +317,13 @@ def config_from_dict(raw: dict[str, Any]) -> AirWatchConfig:
         redis=redis,
         suppression=suppression,
         night_hours=night,
-        geofences=_geofences_from_raw(raw.get("geofences") or []),
-        detectors=dict(raw.get("detectors") or {}),
-        detector_options=dict(raw.get("detector_options") or {}),
+        geofences=_geofences_from_raw(raw.get("geofences")),
+        detectors=detectors,
+        detector_options=detector_options,
         whitelist=[str(x).strip().lower() for x in (raw.get("whitelist") or [])],
-        enrichment=dict(raw.get("enrichment") or {}),
-        api_host=api_raw.get("host", "0.0.0.0"),
-        api_port=int(api_raw.get("port", 8000)),
+        enrichment=enrichment,
+        api_host=_nonblank_string(api_raw.get("host"), "api.host", "0.0.0.0"),
+        api_port=_bounded_integer(api_raw.get("port"), "api.port", 8000, 1, 65535),
         map=map_cfg,
         notifier=(raw.get("notifier") or None),
     )

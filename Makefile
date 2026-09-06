@@ -3,7 +3,7 @@ PIP ?= $(PYTHON) -m pip
 COMPOSE ?= docker compose
 CONFIG ?= config.example.yaml
 
-.PHONY: install test lint run-local simulate up down logs psql
+.PHONY: install test lint artifact run-local simulate up down logs psql
 
 install:
 	$(PIP) install --upgrade pip
@@ -16,10 +16,13 @@ lint:
 	$(PYTHON) -m ruff check .
 	$(PYTHON) -m mypy airwatch
 
+artifact:
+	$(PYTHON) scripts/verify_artifact.py
+
 # Pure local simulation: mock provider + console notifier + in-memory store.
 # This does not require Docker, Postgres, Redis, or Discord.
 run-local:
-	$(PYTHON) -m airwatch simulate --config $(CONFIG)
+	$(PYTHON) -m airwatch simulate --config "$(CONFIG)"
 
 simulate: run-local
 

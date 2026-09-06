@@ -16,6 +16,7 @@ from airwatch.detectors import (
     UnknownAircraftDetector,
     build_detectors,
 )
+from airwatch.detectors._common import split_by_observation_gap
 from airwatch.detectors.base import DetectionContext
 from airwatch.geo import Geofence
 from tests.conftest import assert_detection_fired, make_track, point_at
@@ -203,3 +204,206 @@ def test_unknown_aircraft_detector_fires_for_missing_reg_and_callsign(radius_geo
 def test_unknown_aircraft_detector_ignores_identified_aircraft(radius_geofence, center, base_time):
     points = [point_at(center, timestamp=base_time, distance_miles=0.5)]
     assert run_detector(UnknownAircraftDetector(), make_track(points), radius_geofence) == []
+
+
+@pytest.mark.parametrize(
+    "detector",
+    [LongDwellDetector(), HoverDetector(), LowAltitudeLoiterDetector()],
+)
+def test_duration_detectors_do_not_span_observation_gaps(
+    detector, radius_geofence, center, base_time
+):
+    points = [
+        point_at(
+            center,
+            timestamp=base_time + timedelta(minutes=minute),
+            distance_miles=0.1,
+            altitude_ft=1000,
+            speed_kt=10,
+        )
+        for minute in (0, 1, 40, 41)
+    ]
+    assert (
+        run_detector(
+            detector,
+            make_track(points),
+            radius_geofence,
+            max_observation_gap_seconds=120,
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    "detector",
+    [LongDwellDetector(), HoverDetector(), LowAltitudeLoiterDetector()],
+)
+def test_duration_detector_gap_option_validation(
+    detector, radius_geofence, center, base_time
+):
+    track = make_track(
+        [
+            point_at(center, timestamp=base_time, altitude_ft=1000, speed_kt=10),
+            point_at(
+                center,
+                timestamp=base_time + timedelta(minutes=1),
+                altitude_ft=1000,
+                speed_kt=10,
+            ),
+            point_at(
+                center,
+                timestamp=base_time + timedelta(minutes=2),
+                altitude_ft=1000,
+                speed_kt=10,
+            ),
+        ]
+    )
+    for invalid in (0, -1, True, "60", float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="max_observation_gap_seconds"):
+            run_detector(
+                detector,
+                track,
+                radius_geofence,
+                max_observation_gap_seconds=invalid,
+            )
+
+
+def test_gap_splitter_keeps_equality_and_rejects_decreasing_timestamps(
+    center, base_time
+):
+    points = [
+        point_at(center, timestamp=base_time),
+        point_at(center, timestamp=base_time + timedelta(seconds=120)),
+        point_at(center, timestamp=base_time + timedelta(seconds=241)),
+    ]
+    assert [len(segment) for segment in split_by_observation_gap(points, 120)] == [2, 1]
+    assert split_by_observation_gap(points, None) == [points]
+    with pytest.raises(ValueError, match="nondecreasing"):
+        split_by_observation_gap([points[1], points[0]], 120)
+
+
+@pytest.mark.parametrize(
+    ("detector", "options", "duration_key"),
+    [
+        (LongDwellDetector(), {"thresholds_minutes": [15]}, "dwell_minutes"),
+        (HoverDetector(), {"min_duration_minutes": 15}, "duration_minutes"),
+        (LowAltitudeLoiterDetector(), {"min_duration_minutes": 15}, "duration_minutes"),
+    ],
+)
+def test_duration_detectors_select_dense_winning_segment(
+    detector, options, duration_key, radius_geofence, center, base_time
+):
+    minutes = (0, 1, 40, 50, 60)
+    points = [
+        point_at(
+            center,
+            timestamp=base_time + timedelta(minutes=minute),
+            distance_miles=0.1,
+            altitude_ft=1000,
+            speed_kt=10,
+        )
+        for minute in minutes
+    ]
+    detections = run_detector(
+        detector,
+        make_track(points),
+        radius_geofence,
+        max_observation_gap_seconds=600,
+        **options,
+    )
+    det = assert_detection_fired(detections, detector.name)
+    assert det.first_seen == base_time + timedelta(minutes=40)
+    assert det.last_seen == base_time + timedelta(minutes=60)
+    assert det.metadata[duration_key] == pytest.approx(20)
+
+
+def test_gap_splitting_does_not_reconnect_disqualifying_points(
+    radius_geofence, center, base_time
+):
+    times = [base_time + timedelta(minutes=i * 10) for i in range(4)]
+    outside = point_at(center, timestamp=times[1], distance_miles=10)
+    missing_speed = point_at(center, timestamp=times[1], speed_kt=None)
+    missing_altitude = point_at(center, timestamp=times[1], altitude_ft=None, speed_kt=10)
+    ordinary = [
+        point_at(center, timestamp=value, distance_miles=0.1, altitude_ft=1000, speed_kt=10)
+        for value in times
+    ]
+    for detector, replacement in (
+        (LongDwellDetector(), outside),
+        (HoverDetector(), missing_speed),
+        (LowAltitudeLoiterDetector(), missing_altitude),
+    ):
+        points = list(ordinary)
+        points[1] = replacement
+        assert (
+            run_detector(
+                detector,
+                make_track(points),
+                radius_geofence,
+                max_observation_gap_seconds=3600,
+            )
+            == []
+        )
+
+
+def test_night_activity_uses_utc_for_offset_and_naive_timestamps(
+    radius_geofence, center
+):
+    utc_night = datetime.fromisoformat("2026-01-01T23:30:00+00:00")
+    offset_night = datetime.fromisoformat("2026-01-01T18:30:00-05:00")
+    naive_night = datetime(2026, 1, 1, 23, 30)
+    original = offset_night
+    detections = [
+        assert_detection_fired(
+            run_detector(
+                NightActivityDetector(),
+                make_track([point_at(center, timestamp=timestamp)]),
+                radius_geofence,
+            ),
+            "night_activity",
+        )
+        for timestamp in (utc_night, offset_night, naive_night)
+    ]
+    assert {det.confidence for det in detections} == {75}
+    assert {det.metadata["night_fraction"] for det in detections} == {1.0}
+    assert detections[0].first_seen == detections[1].first_seen
+    assert offset_night is original
+    assert offset_night.utcoffset() == timedelta(hours=-5)
+
+    utc_day = datetime.fromisoformat("2026-01-01T22:30:00+00:00")
+    offset_day = datetime.fromisoformat("2026-01-02T00:30:00+02:00")
+    for timestamp in (utc_day, offset_day):
+        assert (
+            run_detector(
+                NightActivityDetector(),
+                make_track([point_at(center, timestamp=timestamp)]),
+                radius_geofence,
+            )
+            == []
+        )
+
+
+def test_night_activity_preserves_window_boundaries_and_nonwrapping_semantics(
+    radius_geofence, center
+):
+    for timestamp, expected in (
+        (datetime.fromisoformat("2026-01-02T01:00:00+02:00"), True),  # 23:00 UTC
+        (datetime.fromisoformat("2026-01-02T07:00:00+02:00"), False),  # 05:00 UTC
+    ):
+        result = run_detector(
+            NightActivityDetector(),
+            make_track([point_at(center, timestamp=timestamp)]),
+            radius_geofence,
+        )
+        assert bool(result) is expected
+
+    point = point_at(center, timestamp=datetime(2026, 1, 1, 12, tzinfo=UTC))
+    ctx = DetectionContext(
+        track=make_track([point]),
+        geofence=radius_geofence,
+        night_start_hour=9,
+        night_end_hour=17,
+    )
+    assert NightActivityDetector._is_night_hour(point, ctx)
+    ctx.night_start_hour = ctx.night_end_hour = 12
+    assert NightActivityDetector._is_night_hour(point, ctx)

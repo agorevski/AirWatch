@@ -67,13 +67,16 @@ class RedisTrackStore(TrackStore):
         await self._client.expire(track_key, self.ttl_seconds)
         await self._client.expire(latest_key, self.ttl_seconds)
         await self._client.expire(self.active_key, self.ttl_seconds)
-        await self._client.zremrangebyscore(track_key, "-inf", cutoff)
-        await self._client.zremrangebyscore(self.active_key, "-inf", cutoff)
+        exclusive_cutoff = f"({cutoff}"
+        await self._client.zremrangebyscore(track_key, "-inf", exclusive_cutoff)
+        await self._client.zremrangebyscore(self.active_key, "-inf", exclusive_cutoff)
 
     async def get_track(self, icao: str, window_seconds: int | None = None) -> Track:
         """Return an ICAO track within the requested window."""
         key = icao.strip().lower()
         window = self.ttl_seconds if window_seconds is None else window_seconds
+        if window > 0:
+            window = min(window, self.ttl_seconds)
         cutoff = (utcnow() - timedelta(seconds=window)).timestamp()
         raw_points = await self._client.zrangebyscore(self._track_key(key), cutoff, "+inf")
         points = [TrackPoint.from_dict(json.loads(_text(p))) for p in raw_points]
@@ -87,7 +90,8 @@ class RedisTrackStore(TrackStore):
 
     async def list_active(self, within_seconds: int = 300) -> list[str]:
         """Return ICAOs with a recent position."""
-        cutoff = (utcnow() - timedelta(seconds=within_seconds)).timestamp()
+        window = min(within_seconds, self.ttl_seconds) if within_seconds > 0 else within_seconds
+        cutoff = (utcnow() - timedelta(seconds=window)).timestamp()
         raw_icaos = await self._client.zrangebyscore(self.active_key, cutoff, "+inf")
         return [_text(icao) for icao in raw_icaos]
 
@@ -96,15 +100,22 @@ class RedisTrackStore(TrackStore):
         raw = await self._client.get(self._latest_key(icao.strip().lower()))
         if raw is None:
             return None
-        return Aircraft.from_dict(json.loads(_text(raw)))
+        latest = Aircraft.from_dict(json.loads(_text(raw)))
+        latest.timestamp = _utc(latest.timestamp)
+        cutoff = utcnow() - timedelta(seconds=self.ttl_seconds)
+        return latest if latest.timestamp >= cutoff else None
 
     async def prune(self) -> int:
         """Remove expired track points and inactive ICAOs."""
         cutoff = (utcnow() - timedelta(seconds=self.ttl_seconds)).timestamp()
-        removed = int(await self._client.zremrangebyscore(self.active_key, "-inf", cutoff))
+        exclusive_cutoff = f"({cutoff}"
+        await self._client.zremrangebyscore(self.active_key, "-inf", exclusive_cutoff)
+        removed = 0
         async for key in self._client.scan_iter(match="aw:track:*"):
             track_key = _text(key)
-            removed += int(await self._client.zremrangebyscore(track_key, "-inf", cutoff))
+            removed += int(
+                await self._client.zremrangebyscore(track_key, "-inf", exclusive_cutoff)
+            )
             if int(await self._client.zcard(track_key)) == 0:
                 await self._client.delete(track_key)
         return removed

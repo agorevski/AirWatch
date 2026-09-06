@@ -27,7 +27,14 @@ The track store reconstructs recent per-aircraft tracks for detectors:
 
 - `InMemoryTrackStore` is used by local simulation and tests.
 - `RedisTrackStore` stores `aw:track:<icao>` sorted sets, `aw:latest:<icao>` records, and `aw:active`; the default TTL is 86,400 seconds (24h).
-- PostgreSQL/PostGIS is optional and archives `aircraft_tracks`, `detections`, and database-backed `geofences`.
+- Database persistence is optional. When enabled, the full repository requires
+  PostGIS plus `aircraft_tracks`, `detections`, and `geofences` to resolve in
+  the configured connection's search path. Startup verifies these capabilities
+  after schema initialization; an incomplete schema is rejected and the
+  service uses its existing warning/no-persistence fallback, including for
+  deployments that previously retained detections-only storage.
+- TimescaleDB remains optional. Without it, a ready PostgreSQL/PostGIS
+  repository stores `aircraft_tracks` as a plain PostgreSQL table.
 
 ### Detection loop
 

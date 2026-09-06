@@ -12,6 +12,14 @@ from airwatch.geo import Geofence
 from airwatch.models import Aircraft, Detection
 
 
+class RepositoryNotReadyError(RuntimeError):
+    """Raised when the database lacks required repository capabilities."""
+
+    def __init__(self, missing: Sequence[str]) -> None:
+        self.missing = tuple(missing)
+        super().__init__(", ".join(self.missing))
+
+
 class Repository:
     """Asyncpg-backed persistence facade."""
 
@@ -27,11 +35,12 @@ class Repository:
         return cls(pool)
 
     async def init_schema(self) -> None:
-        """Apply schema.sql as a single PostgreSQL script."""
+        """Apply schema.sql and verify the repository's required capabilities."""
         schema_path = Path(__file__).with_name("schema.sql")
         schema_sql = schema_path.read_text(encoding="utf-8")
         async with self._pool.acquire() as conn:
             await conn.execute(schema_sql)
+            await _verify_schema(conn)
 
     async def close(self) -> None:
         """Close the connection pool."""
@@ -202,6 +211,28 @@ VALUES (
     $10
 )
 """
+
+_VERIFY_SCHEMA_SQL = """
+SELECT
+    EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'postgis') AS postgis,
+    to_regclass('aircraft_tracks') IS NOT NULL AS aircraft_tracks,
+    to_regclass('detections') IS NOT NULL AS detections,
+    to_regclass('geofences') IS NOT NULL AS geofences
+"""
+
+_REQUIRED_SCHEMA_CAPABILITIES = (
+    "postgis",
+    "aircraft_tracks",
+    "detections",
+    "geofences",
+)
+
+
+async def _verify_schema(conn: Any) -> None:
+    row = await conn.fetchrow(_VERIFY_SCHEMA_SQL)
+    missing = [name for name in _REQUIRED_SCHEMA_CAPABILITIES if not row[name]]
+    if missing:
+        raise RepositoryNotReadyError(missing)
 
 
 def _aircraft_params(aircraft: Aircraft) -> tuple[Any, ...]:

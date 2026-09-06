@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from ..models import Detection, TrackPoint, clamp_confidence
+from ..models import Detection, TrackPoint, clamp_confidence, is_finite_number
 from .base import DetectionContext, Detector
 
 _MISSING = object()
@@ -74,3 +74,31 @@ def points_inside_geofence(ctx: DetectionContext) -> list[TrackPoint]:
     """Return track points located inside the context geofence."""
 
     return [p for p in ctx.track.points if ctx.geofence.contains(p.latitude, p.longitude)]
+
+
+def split_by_observation_gap(
+    points: Sequence[TrackPoint],
+    max_observation_gap_seconds: Any,
+) -> list[list[TrackPoint]]:
+    """Split ordered points where adjacent observations exceed the gap limit."""
+    if max_observation_gap_seconds is not None and (
+        isinstance(max_observation_gap_seconds, bool)
+        or not is_finite_number(max_observation_gap_seconds)
+        or max_observation_gap_seconds <= 0
+    ):
+        raise ValueError("max_observation_gap_seconds must be None or a finite positive number")
+
+    if not points:
+        return []
+
+    segments: list[list[TrackPoint]] = [[points[0]]]
+    previous = points[0]
+    for point in points[1:]:
+        gap_seconds = (point.timestamp - previous.timestamp).total_seconds()
+        if gap_seconds < 0:
+            raise ValueError("track point timestamps must be in nondecreasing order")
+        if max_observation_gap_seconds is not None and gap_seconds > max_observation_gap_seconds:
+            segments.append([])
+        segments[-1].append(point)
+        previous = point
+    return segments

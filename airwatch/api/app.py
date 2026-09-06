@@ -86,6 +86,7 @@ def create_app(
 ) -> FastAPI:
     """Create the AirWatch FastAPI application."""
     api_config = config or AirWatchConfig()
+    repository_dependency: Callable[[], Awaitable[RepositoryProtocol]]
     if repository is None and get_repository is None:
         repository_dependency = _DEFAULT_REPOSITORY_DEPENDENCY
     else:

@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any
+
 from ..config import ProviderConfig
 from .adsbexchange import AdsbExchangeProvider
 from .base import AircraftProvider
 from .dump1090 import Dump1090Provider
 from .mock import MockProvider
 
-type ProviderClass = type[AircraftProvider]
+type ProviderFactory = Callable[[dict[str, Any]], AircraftProvider]
 
-PROVIDERS: dict[str, ProviderClass] = {
+PROVIDERS: dict[str, ProviderFactory] = {
     "adsbexchange": AdsbExchangeProvider,
     "dump1090": Dump1090Provider,
     "mock": MockProvider,

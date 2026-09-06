@@ -23,7 +23,8 @@
       border-radius: 4px; }
     .det .t { font-weight: 600; }
     .det .s { color: #b9bcc2; font-size: 11px; }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: #34a853; display: inline-block; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #9aa0a6; display: inline-block; }
+    .dot.healthy { background: #34a853; }
     .dot.stale { background: #ea4335; }
     .plane { font-size: 18px; line-height: 18px; text-shadow: 0 0 3px #000; transform-origin: 50% 50%; }
     @media (max-width: 600px) { #panel { width: 46vw; font-size: 12px; } }
@@ -50,8 +51,18 @@
 
     const geofenceLayer = L.layerGroup().addTo(map);
     const aircraftLayer = L.layerGroup().addTo(map);
+    const REQUEST_TIMEOUT_MS = 10000;
     let fittedOnce = false;
     let refreshMs = 5000;
+    let lastSuccessfulUpdate = null;
+
+    class InvalidResponseError extends Error {}
+    class HttpResponseError extends Error {
+      constructor(status) {
+        super(`HTTP ${status}`);
+        this.status = status;
+      }
+    }
 
     function planeIcon(heading) {
       const rot = (heading == null ? 0 : heading);
@@ -118,24 +129,71 @@
       ).join('');
     }
 
+    function validateState(data) {
+      if (!data || typeof data !== 'object' ||
+          !Array.isArray(data.geofences) ||
+          !Array.isArray(data.aircraft) ||
+          !Array.isArray(data.detections) ||
+          typeof data.refresh_seconds !== 'number' ||
+          !Number.isFinite(data.refresh_seconds) ||
+          !Number.isInteger(data.refresh_seconds) ||
+          data.refresh_seconds <= 0 ||
+          typeof data.now !== 'string' ||
+          Number.isNaN(Date.parse(data.now))) {
+        throw new InvalidResponseError();
+      }
+      return data;
+    }
+
+    function failureText(error) {
+      let status = 'disconnected';
+      if (error instanceof InvalidResponseError) {
+        status = 'invalid response';
+      } else if (error && error.name === 'AbortError') {
+        status = 'disconnected (request timed out)';
+      } else if (error instanceof HttpResponseError) {
+        status = `disconnected (HTTP ${error.status})`;
+      }
+      const last = lastSuccessfulUpdate
+        ? `; last update ${lastSuccessfulUpdate.toLocaleTimeString()}`
+        : '';
+      return `${status}${last} — retrying…`;
+    }
+
     async function tick() {
       const health = document.getElementById('health');
+      const controller = new AbortController();
+      const requestTimeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
       try {
-        const res = await fetch('/api/state', { cache: 'no-store' });
-        const data = await res.json();
-        refreshMs = Math.max(1000, (data.refresh_seconds || 5) * 1000);
-        drawGeofences(data.geofences || []);
-        drawAircraft(data.aircraft || []);
-        drawDetections(data.detections || []);
-        document.getElementById('ac-count').textContent = (data.aircraft || []).length;
-        document.getElementById('gf-count').textContent = (data.geofences || []).length;
+        const res = await fetch('/api/state', {
+          cache: 'no-store',
+          signal: controller.signal
+        });
+        if (!res.ok) throw new HttpResponseError(res.status);
+        let decoded;
+        try {
+          decoded = await res.json();
+        } catch {
+          throw new InvalidResponseError();
+        }
+        const data = validateState(decoded);
+        refreshMs = Math.max(1000, data.refresh_seconds * 1000);
+        drawGeofences(data.geofences);
+        drawAircraft(data.aircraft);
+        drawDetections(data.detections);
+        document.getElementById('ac-count').textContent = data.aircraft.length;
+        document.getElementById('gf-count').textContent = data.geofences.length;
+        lastSuccessfulUpdate = new Date(data.now);
         document.getElementById('updated').textContent =
-          'updated ' + new Date(data.now).toLocaleTimeString();
+          'updated ' + lastSuccessfulUpdate.toLocaleTimeString();
         health.classList.remove('stale');
+        health.classList.add('healthy');
       } catch (e) {
+        health.classList.remove('healthy');
         health.classList.add('stale');
-        document.getElementById('updated').textContent = 'disconnected — retrying…';
+        document.getElementById('updated').textContent = failureText(e);
       } finally {
+        clearTimeout(requestTimeout);
         setTimeout(tick, refreshMs);
       }
     }

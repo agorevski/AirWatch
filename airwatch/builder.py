@@ -9,6 +9,8 @@ services**: ``provider=mock``, ``store=memory``, ``notifier=console``.
 from __future__ import annotations
 
 import logging
+from contextlib import AsyncExitStack
+from typing import cast
 
 from .cache import build_track_store
 from .cache.base import TrackStore
@@ -18,6 +20,7 @@ from .engine import DetectionEngine
 from .geo import Geofence
 from .notifications import AlertSuppressor, build_notifier
 from .notifications.discord_bot import BotServices
+from .notifications.factory import NotifierKind
 from .providers.factory import build_provider
 
 logger = logging.getLogger("airwatch.builder")
@@ -30,54 +33,71 @@ async def build_engine(
     store_backend: str | None = None,
     use_maps: bool = True,
 ) -> DetectionEngine:
-    """Construct and wire a DetectionEngine. Caller owns ``await engine.close()``.
+    """Construct and wire a DetectionEngine.
 
-    Parameters mirror CLI flags so ``run``/``simulate`` can override config.
+    Construction owns each acquired resource until the completed engine is
+    returned; ownership then transfers to the caller, which must call
+    ``await engine.close()``. Parameters mirror CLI flags so ``run``/``simulate``
+    can override config.
     """
-    provider = build_provider(config.provider)
+    async with AsyncExitStack() as resources:
+        provider = build_provider(config.provider)
+        if hasattr(provider, "close"):
+            resources.push_async_callback(provider.close)
 
-    backend = store_backend or ("redis" if config.redis.url and "redis://" in config.redis.url else "memory")
-    store: TrackStore = build_track_store(config, backend=backend)  # type: ignore[arg-type]
+        backend = store_backend or (
+            "redis" if config.redis.url and "redis://" in config.redis.url else "memory"
+        )
+        store: TrackStore = build_track_store(config, backend=backend)  # type: ignore[arg-type]
+        if hasattr(store, "close"):
+            resources.push_async_callback(store.close)
 
-    detectors = build_detectors(config.detectors, config.detector_options)
+        detectors = build_detectors(config.detectors, config.detector_options)
 
-    enrichment = _build_enrichment(config)
+        enrichment = _build_enrichment(config)
 
-    repository = await _build_repository(config)
+        repository = await _build_repository(config)
+        if repository is not None and hasattr(repository, "close"):
+            resources.push_async_callback(repository.close)
 
-    suppressor = AlertSuppressor(
-        same_alert_minutes=config.suppression.same_alert_minutes,
-        same_aircraft_minutes=config.suppression.same_aircraft_minutes,
-    )
+        suppressor = AlertSuppressor(
+            same_alert_minutes=config.suppression.same_alert_minutes,
+            same_aircraft_minutes=config.suppression.same_aircraft_minutes,
+        )
 
-    map_renderer = None
-    if use_maps:
-        try:
-            from .maps import render_track_snapshot
+        map_renderer = None
+        if use_maps:
+            try:
+                from .maps import render_track_snapshot
 
-            map_renderer = render_track_snapshot
-        except Exception:
-            logger.warning("map rendering unavailable", exc_info=True)
+                map_renderer = render_track_snapshot
+            except Exception:
+                logger.warning("map rendering unavailable", exc_info=True)
 
-    services = _build_bot_services(config, store, repository)
-    selected_kind = notifier_kind or config.notifier
-    notifier = build_notifier(config, suppressor=suppressor, kind=selected_kind, services=services)
+        services = _build_bot_services(config, store, repository)
+        selected_kind = cast(NotifierKind | None, notifier_kind or config.notifier)
+        notifier = build_notifier(
+            config, suppressor=suppressor, kind=selected_kind, services=services
+        )
+        if hasattr(notifier, "close"):
+            resources.push_async_callback(notifier.close)
 
-    engine = DetectionEngine(
-        config,
-        provider=provider,
-        store=store,
-        detectors=detectors,
-        notifier=notifier,
-        repository=repository,
-        enrichment=enrichment,
-        map_renderer=map_renderer,
-    )
-    # Give slash commands that list detections access to the live in-process
-    # buffer when no database is configured.
-    if repository is None:
-        services.list_detections = _detections_from_engine(engine)
-    return engine
+        engine = DetectionEngine(
+            config,
+            provider=provider,
+            store=store,
+            detectors=detectors,
+            notifier=notifier,
+            repository=repository,
+            enrichment=enrichment,
+            map_renderer=map_renderer,
+        )
+        # Give slash commands that list detections access to the live in-process
+        # buffer when no database is configured.
+        if repository is None:
+            services.list_detections = _detections_from_engine(engine)
+        resources.pop_all()
+        return engine
 
 
 def _build_bot_services(config: AirWatchConfig, store, repository) -> BotServices:
@@ -164,9 +184,12 @@ async def _build_repository(config: AirWatchConfig):
     try:
         from .db.repository import Repository
 
-        repo = await Repository.create(config.database.dsn)
-        await repo.init_schema()
-        return repo
+        async with AsyncExitStack() as resources:
+            repo = await Repository.create(config.database.dsn)
+            resources.push_async_callback(repo.close)
+            await repo.init_schema()
+            resources.pop_all()
+            return repo
     except Exception:
         logger.warning("database unavailable; running without persistence", exc_info=True)
         return None

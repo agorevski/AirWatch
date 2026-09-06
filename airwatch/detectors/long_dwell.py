@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ..models import Detection, TrackPoint, clamp_confidence
-from ._common import ConfiguredDetector, build_detection
+from ._common import ConfiguredDetector, build_detection, split_by_observation_gap
 from .base import DetectionContext
 
 
@@ -20,7 +20,12 @@ class LongDwellDetector(ConfiguredDetector):
         if not thresholds:
             return []
 
-        best = self._longest_inside_run(ctx)
+        gap_limit = self._opt(ctx, "max_observation_gap_seconds", None)
+        best: list[TrackPoint] = []
+        for segment in split_by_observation_gap(ctx.track.points, gap_limit):
+            candidate = self._longest_inside_run(segment, ctx)
+            if self._duration_minutes(candidate) > self._duration_minutes(best):
+                best = candidate
         dwell_minutes = self._duration_minutes(best)
         exceeded = [threshold for threshold in thresholds if dwell_minutes >= threshold]
         if not exceeded:
@@ -54,10 +59,12 @@ class LongDwellDetector(ConfiguredDetector):
         return (points[-1].timestamp - points[0].timestamp).total_seconds() / 60.0
 
     @staticmethod
-    def _longest_inside_run(ctx: DetectionContext) -> list[TrackPoint]:
+    def _longest_inside_run(
+        points: list[TrackPoint], ctx: DetectionContext
+    ) -> list[TrackPoint]:
         best: list[TrackPoint] = []
         current: list[TrackPoint] = []
-        for point in ctx.track.points:
+        for point in points:
             if ctx.geofence.contains(point.latitude, point.longitude):
                 current.append(point)
                 continue

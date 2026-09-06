@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import re
 from datetime import time
 
-from airwatch.config import config_from_dict
+import pytest
+
+from airwatch.config import ConfigError, config_from_dict, load_config
 
 
 def test_config_from_dict_expands_env_placeholders_and_literal_env(monkeypatch):
@@ -49,6 +52,27 @@ def test_geofence_parsing_for_radius_and_polygon():
     assert cfg.geofences[1].contains(0.5, 0.5)
 
 
+@pytest.mark.parametrize(
+    ("geofences", "message"),
+    [
+        ({}, "geofences must be a list"),
+        (["bad"], r"geofences\[0\] must be a mapping"),
+        ([{"lat": 0, "lon": 0, "radius_miles": 1}], r"geofences\[0\]\.name"),
+        (
+            [{"name": "bad", "lat": 0, "radius_miles": 1}],
+            r"geofences\[0\].*center_lon",
+        ),
+        (
+            [{"name": "bad", "polygon": [[0, 0], [1, 1]]}],
+            r"geofences\[0\].*at least 3",
+        ),
+    ],
+)
+def test_invalid_geofence_config_has_indexed_config_error(geofences, message):
+    with pytest.raises(ConfigError, match=message):
+        config_from_dict({"geofences": geofences})
+
+
 def test_night_hours_and_detectors_map_parsing():
     cfg = config_from_dict(
         {
@@ -61,3 +85,122 @@ def test_night_hours_and_detectors_map_parsing():
     assert cfg.detector_enabled("hover") is True
     assert cfg.detector_enabled("racetrack") is False
     assert cfg.detector_enabled("unknown", default=True) is True
+
+
+def test_empty_and_null_sections_preserve_core_defaults(tmp_path):
+    empty = tmp_path / "empty.yaml"
+    empty.write_text("", encoding="utf-8")
+    cfg = load_config(empty)
+    assert (cfg.api_port, cfg.map.port, cfg.map.refresh_seconds) == (8000, 7111, 5)
+    assert cfg.discord.digest_hour_utc == 13
+
+    cfg = config_from_dict(
+        {
+            "provider": None,
+            "discord": None,
+            "database": None,
+            "redis": None,
+            "suppression": None,
+            "night_hours": None,
+            "api": None,
+            "map": None,
+            "detectors": None,
+            "detector_options": None,
+            "enrichment": None,
+        }
+    )
+    assert (cfg.api_port, cfg.map.port, cfg.map.refresh_seconds) == (8000, 7111, 5)
+
+
+@pytest.mark.parametrize("raw", [[], False, 0, "config"])
+def test_non_mapping_root_is_rejected(raw):
+    with pytest.raises(ConfigError, match="root must be a mapping"):
+        config_from_dict(raw)
+
+
+def test_non_mapping_section_is_rejected():
+    with pytest.raises(ConfigError, match="map must be a mapping"):
+        config_from_dict({"map": []})
+
+
+@pytest.mark.parametrize("section", ["discord", "database", "map"])
+@pytest.mark.parametrize(("value", "expected"), [(False, False), ("false", False), (True, True), (" TRUE ", True)])
+def test_core_enabled_fields_accept_explicit_booleans(section, value, expected):
+    cfg = config_from_dict({section: {"enabled": value}})
+    assert getattr(cfg, section).enabled is expected
+
+
+@pytest.mark.parametrize("section", ["discord", "database", "map"])
+@pytest.mark.parametrize("value", ["yes", 1])
+def test_core_enabled_fields_reject_ambiguous_values(section, value):
+    with pytest.raises(ConfigError, match=rf"{section}\.enabled must be true or false"):
+        config_from_dict({section: {"enabled": value}})
+
+
+@pytest.mark.parametrize(
+    ("raw", "field", "expected"),
+    [
+        ({"api": {"port": 1}}, "api.port", 1),
+        ({"api": {"port": 65535}}, "api.port", 65535),
+        ({"map": {"port": 1}}, "map.port", 1),
+        ({"map": {"port": 65535}}, "map.port", 65535),
+        ({"map": {"refresh_seconds": 1}}, "map.refresh_seconds", 1),
+        ({"discord": {"digest_hour_utc": 0}}, "discord.digest_hour_utc", 0),
+        ({"discord": {"digest_hour_utc": 23}}, "discord.digest_hour_utc", 23),
+    ],
+)
+def test_bounded_core_integers_accept_boundaries(raw, field, expected):
+    cfg = config_from_dict(raw)
+    values = {
+        "api.port": cfg.api_port,
+        "map.port": cfg.map.port,
+        "map.refresh_seconds": cfg.map.refresh_seconds,
+        "discord.digest_hour_utc": cfg.discord.digest_hour_utc,
+    }
+    assert values[field] == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "field"),
+    [
+        ({"api": {"port": 0}}, "api.port"),
+        ({"api": {"port": 65536}}, "api.port"),
+        ({"map": {"port": 0}}, "map.port"),
+        ({"map": {"port": 65536}}, "map.port"),
+        ({"map": {"refresh_seconds": 0}}, "map.refresh_seconds"),
+        ({"map": {"refresh_seconds": -1}}, "map.refresh_seconds"),
+        ({"discord": {"digest_hour_utc": -1}}, "discord.digest_hour_utc"),
+        ({"discord": {"digest_hour_utc": 24}}, "discord.digest_hour_utc"),
+        ({"discord": {"digest_hour_utc": 1.5}}, "discord.digest_hour_utc"),
+        ({"discord": {"digest_hour_utc": True}}, "discord.digest_hour_utc"),
+    ],
+)
+def test_bounded_core_integers_reject_invalid_values(raw, field):
+    with pytest.raises(ConfigError, match=rf"{re.escape(field)} must be"):
+        config_from_dict(raw)
+
+
+def test_environment_expanded_integer_and_identifiers_are_normalized(monkeypatch):
+    monkeypatch.setenv("MAP_PORT", "7112")
+    cfg = config_from_dict(
+        {
+            "map": {"port": "${MAP_PORT}"},
+            "discord": {"channel_id": 123, "command_guild_id": "00456"},
+        }
+    )
+    assert cfg.map.port == 7112
+    assert cfg.discord.channel_id == "123"
+    assert cfg.discord.command_guild_id == "456"
+
+
+@pytest.mark.parametrize(("field", "value"), [("channel_id", "abc"), ("command_guild_id", 0)])
+def test_invalid_discord_identifiers_fail_during_loading(field, value):
+    with pytest.raises(ConfigError, match=rf"discord\.{field} must be a positive decimal identifier"):
+        config_from_dict({"discord": {field: value}})
+
+
+def test_config_error_does_not_echo_invalid_value():
+    marker = "SECRET-LIKE-MARKER"
+    with pytest.raises(ConfigError) as caught:
+        config_from_dict({"map": {"host": marker, "port": marker}})
+    assert marker not in str(caught.value)

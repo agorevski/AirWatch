@@ -71,10 +71,12 @@ The default local path uses the mock provider, an in-memory store, and console a
 python -m airwatch simulate --cycles 3 --no-maps
 ```
 
-Global CLI options such as `-c/--config` must appear before the subcommand:
+Shared CLI options such as `-c/--config` and `-v` may appear before or after the
+subcommand. These equivalent forms are both supported:
 
 ```bash
 python -m airwatch -c config.example.yaml geofences
+python -m airwatch geofences -c config.example.yaml
 ```
 
 ### Docker Compose
@@ -128,13 +130,14 @@ See [docs/detectors.md](docs/detectors.md) for logic, thresholds, and confidence
 
 ## Discord alerts
 
-Set `discord.enabled: true`, provide `DISCORD_BOT_TOKEN` and `DISCORD_CHANNEL_ID`, then run with `--notifier discord` or allow auto-selection when a token is configured. The code defines slash commands for `/aircraft`, `/nearby`, `/detections`, `/geofence create`, and `/watchlist add`; see [docs/configuration.md](docs/configuration.md) and [runbooks/operations.md](runbooks/operations.md) for operational notes.
+Set `discord.enabled: true`, provide `DISCORD_BOT_TOKEN` and `DISCORD_CHANNEL_ID`, then run with `--notifier discord` or allow auto-selection when a token is configured. The bot defines slash commands for `/aircraft`, `/nearby`, `/detections`, `/geofence create`, and `/watchlist add`; commands whose backing service is not available in the current configuration report that explicitly. See [docs/configuration.md](docs/configuration.md) and [runbooks/operations.md](runbooks/operations.md) for operational notes.
 
 ## Map UI
 
 `airwatch run` also serves an interactive live map (Leaflet) showing aircraft and geofences
 in real time, auto-refreshing from a `/api/state` endpoint. It needs no database — it reads
-the live in-process track store.
+the live in-process track store. The map status indicator reports whether browser snapshot
+delivery is succeeding; it does not indicate whether the upstream aircraft feed has advanced.
 
 ```yaml
 map:
@@ -146,21 +149,50 @@ map:
 ```
 
 With `host: tailscale` the UI is reachable from your tailnet (e.g. your phone) at
-`http://<tailscale-ip>:7111`. Pass `--no-webmap` to disable it. Leaflet and map tiles load
-from public CDNs, so the viewing device needs internet access.
+`http://<tailscale-ip>:7111`. If the configured interface cannot be resolved, the map UI
+does not start rather than broadening the bind to all interfaces; configure a concrete
+tailnet address on unsupported platforms. Monitoring and the REST API continue. Pass
+`--no-webmap` to disable the map. Leaflet and map tiles load from public CDNs, so the
+viewing device needs internet access.
 
 ## Tests
 
+Create and activate a Python 3.13 virtual environment. On POSIX shells:
+
 ```bash
-pip install -e .[dev]
-pytest
+python3.13 -m venv .venv
+. .venv/bin/activate
+python -m pip install -e ".[dev]"
+python -m pytest
+python -m ruff check .
+python -m mypy airwatch
+python scripts/verify_artifact.py
 ```
 
-The Makefile equivalent is:
+On PowerShell:
+
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e ".[dev]"
+python -m pytest
+python -m ruff check .
+python -m mypy airwatch
+python scripts\verify_artifact.py
+```
+
+The artifact check builds a fresh wheel, confirms that `schema.sql` and the web
+HTML are present, installs it with runtime dependencies into a temporary virtual
+environment, and verifies the installed import, resources, and `version` CLI
+outside the source checkout. It does not publish the wheel.
+
+The Makefile equivalents are:
 
 ```bash
 make install
 make test
+make lint
+make artifact
 ```
 
 ## Project layout

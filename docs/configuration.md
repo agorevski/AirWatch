@@ -2,7 +2,15 @@
 
 AirWatch loads YAML with `airwatch.config.load_config()`. If `-c/--config` is omitted, the CLI tries `config.yaml`, then `config.example.yaml`, then an all-default mock/console config.
 
-> CLI global options must appear before the subcommand, for example `python -m airwatch -c config.example.yaml geofences`.
+> Shared CLI options can appear before or after the subcommand. For example,
+> `python -m airwatch -c config.example.yaml geofences` and
+> `python -m airwatch geofences -c config.example.yaml` are equivalent.
+
+Configuration syntax, file access, and validated-field errors are reported on stderr
+with exit code 2. Argument parsing also exits with code 2: `simulate --cycles` accepts
+positive integers, `simulate --delay` accepts finite nonnegative numbers, and
+`detections --limit` accepts integers from 1 through 1000. Operational failures after
+loading remain runtime errors.
 
 ## Environment resolution
 
@@ -19,7 +27,7 @@ AirWatch loads YAML with `airwatch.config.load_config()`. If `-c/--config` is om
 | Key | Default in code | Example value | Notes |
 |---|---:|---|---|
 | `provider` | see below | map | Data source and polling options. |
-| `notifier` | not consumed | `console` | Present in `config.example.yaml`, but current config loading does not read this key. Use `--notifier` or Discord auto-selection. |
+| `notifier` | unset (auto) | `console` | Loaded into `AirWatchConfig.notifier`; when unset, runtime selection uses Discord only when enabled with a token, otherwise console. |
 | `discord` | enabled true, no token/channel | map | Discord notifier and slash-command settings. |
 | `database` | enabled true, empty DSN | map | Repository is only created when enabled and DSN is non-empty. Example disables it. |
 | `redis` | localhost URL, 24h TTL | map | Rolling track cache configuration. |
@@ -73,17 +81,17 @@ AirWatch loads YAML with `airwatch.config.load_config()`. If `-c/--config` is om
 
 | Key | Default in code | Example default | Notes |
 |---|---:|---:|---|
-| `enabled` | `true` | `false` | Discord is selected only when enabled and `bot_token` is non-empty, unless overridden by `--notifier`. |
+| `enabled` | `true` | `false` | Native booleans and quoted `true`/`false` are accepted. Discord is selected only when enabled and `bot_token` is non-empty, unless overridden by `--notifier`. |
 | `bot_token` | `DISCORD_BOT_TOKEN` | `ENV` | Bot token. |
-| `channel_id` | `DISCORD_CHANNEL_ID` | `ENV` | Channel ID used for alerts and digests. |
+| `channel_id` | `DISCORD_CHANNEL_ID` | `ENV` | Optional positive decimal channel ID used for alerts and digests. |
 | `digest_hour_utc` | `13` | `13` | Daily digest hour, 0-23 UTC. |
-| `command_guild_id` | `null` | commented | Optional guild ID for faster slash-command sync. |
+| `command_guild_id` | `null` | commented | Optional positive decimal guild ID for faster slash-command sync. |
 
 ## `database`
 
 | Key | Default in code | Example default | Notes |
 |---|---:|---:|---|
-| `enabled` | `true` | `false` | Repository creation is skipped when false. |
+| `enabled` | `true` | `false` | Native booleans and quoted `true`/`false` are accepted. Repository creation is skipped when false. |
 | `dsn` | `DATABASE_URL` or empty | `ENV` | PostgreSQL DSN, e.g. `postgresql://airwatch:pw@postgres:5432/airwatch`. |
 
 When the repository is unavailable, the engine still runs, but detections/geofences are not persisted and API endpoints other than `/health` return 503.
@@ -119,8 +127,8 @@ If `night_hours` is absent, the loader also checks `detector_options.night_activ
 
 | Key | Default | Notes |
 |---|---:|---|
-| `host` | `0.0.0.0` | Uvicorn bind host. |
-| `port` | `8000` | Uvicorn bind port. |
+| `host` | `0.0.0.0` | Nonblank Uvicorn bind host. |
+| `port` | `8000` | Uvicorn bind port, 1-65535. |
 
 ## `map`
 
@@ -130,11 +138,11 @@ track store, and is served by `airwatch run` unless `--no-webmap` is passed.
 
 | Key | Default | Notes |
 |---|---:|---|
-| `enabled` | `true` | Start the map UI during `airwatch run`. |
-| `host` | `0.0.0.0` | Bind host. The sentinel `tailscale` (or `tailnet`) binds only the Tailscale interface so the UI is exposed solely on the tailnet; it falls back to `0.0.0.0` with a warning if that interface is absent. |
-| `interface` | `tailscale0` | Interface used to resolve the `tailscale` host sentinel. |
-| `port` | `7111` | Bind port. |
-| `refresh_seconds` | `5` | Browser poll interval for live updates. |
+| `enabled` | `true` | Native booleans and quoted `true`/`false` are accepted. Start the map UI during `airwatch run`. |
+| `host` | `0.0.0.0` | Nonblank bind host. The sentinel `tailscale` (or `tailnet`) binds only the configured interface. If resolution fails, the optional map does not start; it never falls back to a wildcard listener. |
+| `interface` | `tailscale0` | Nonblank interface used to resolve the `tailscale` host sentinel. Use a concrete tailnet address where interface lookup is unsupported. |
+| `port` | `7111` | Bind port, 1-65535. |
+| `refresh_seconds` | `5` | Browser poll interval for live updates, at least 1 second. |
 
 ## `geofences`
 

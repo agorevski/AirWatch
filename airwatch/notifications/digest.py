@@ -15,7 +15,7 @@ def build_daily_digest(
     detections: list[Detection],
     tracks_summary: dict[str, Any] | None = None,
 ) -> str:
-    """Build a markdown/plain-text daily activity digest."""
+    """Build a digest whose repeated-pass counts require valid detector evidence."""
     tracks_summary = tracks_summary or {}
     counts = Counter(d.icao for d in detections)
     total = len(detections)
@@ -53,6 +53,8 @@ def build_daily_digest(
             f"**{detection.icao.upper()}** ({passes} passes, "
             f"{detection.geofence_name or 'no geofence'})"
         )
+    elif any(d.detection_type == "repeated_passes" for d in detections):
+        lines.append("- Most repeated passes: count unavailable")
     else:
         lines.append("- Most repeated passes: none")
 
@@ -108,9 +110,9 @@ def _longest_loiter(detections: list[Detection]) -> Detection | None:
 def _most_repeated_passes(detections: list[Detection]) -> tuple[Detection, int] | None:
     best: tuple[Detection, int] | None = None
     for detection in detections:
+        if detection.detection_type != "repeated_passes":
+            continue
         passes = _passes_count(detection.metadata)
-        if passes is None and detection.detection_type == "repeated_passes":
-            passes = 1
         if passes is None:
             continue
         if best is None or passes > best[1]:
@@ -123,10 +125,18 @@ def _passes_count(metadata: dict[str, Any]) -> int | None:
         value = metadata.get(key)
         if value is None:
             continue
-        try:
-            return int(value)
-        except (TypeError, ValueError):
+        if isinstance(value, bool):
             continue
+        if isinstance(value, int):
+            if value > 0:
+                return value
+            continue
+        if isinstance(value, str):
+            stripped = value.strip()
+            if stripped and stripped.isascii() and stripped.isdecimal():
+                parsed = int(stripped)
+                if parsed > 0:
+                    return parsed
     return None
 
 

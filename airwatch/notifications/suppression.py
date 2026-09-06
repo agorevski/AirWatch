@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from typing import Any, cast
 
 from ..models import Detection, utcnow
 
@@ -24,7 +25,7 @@ class AlertSuppressor:
             config = same_alert_minutes
             same_alert_minutes = int(getattr(config, "same_alert_minutes", 60))
             same_aircraft_minutes = int(getattr(config, "same_aircraft_minutes", 30))
-        self.same_alert_minutes = max(0, int(same_alert_minutes))
+        self.same_alert_minutes = max(0, int(cast(Any, same_alert_minutes)))
         self.same_aircraft_minutes = max(0, int(same_aircraft_minutes))
         self.clock = clock
         self._by_key: dict[str, datetime] = {}

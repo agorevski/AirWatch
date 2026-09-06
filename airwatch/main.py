@@ -18,22 +18,57 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import math
 import os
 import sys
 
+import yaml
+
 from . import __version__
-from .config import AirWatchConfig, config_from_dict, load_config
+from .config import AirWatchConfig, ConfigError, config_from_dict, load_config
 
 DEFAULT_CONFIG_CANDIDATES = ("config.yaml", "config.example.yaml")
 
 
+class _ConfigLoadError(Exception):
+    """Expected configuration load failure suitable for CLI display."""
+
+
+def _load_error(path: str, error: Exception) -> _ConfigLoadError:
+    if isinstance(error, ConfigError):
+        detail = str(error)
+    elif isinstance(error, yaml.YAMLError):
+        mark = getattr(error, "problem_mark", None)
+        detail = (
+            f"invalid YAML at line {mark.line + 1}, column {mark.column + 1}"
+            if mark is not None
+            else "invalid YAML"
+        )
+    elif isinstance(error, FileNotFoundError):
+        detail = "file not found"
+    elif isinstance(error, PermissionError):
+        detail = "file is not readable (permission denied)"
+    elif isinstance(error, UnicodeError):
+        detail = "file is not valid UTF-8"
+    else:
+        detail = "could not read file"
+    return _ConfigLoadError(f"cannot load config {path!r}: {detail}")
+
+
+def _load_file(path: str) -> AirWatchConfig:
+    try:
+        return load_config(path)
+    except (ConfigError, yaml.YAMLError, OSError, UnicodeError) as error:
+        raise _load_error(path, error) from error
+
+
 def _load(path: str | None) -> AirWatchConfig:
     if path:
-        return load_config(path)
+        return _load_file(path)
     for candidate in DEFAULT_CONFIG_CANDIDATES:
         if os.path.exists(candidate):
             logging.getLogger("airwatch.cli").info("using config %s", candidate)
-            return load_config(candidate)
+            return _load_file(candidate)
     # Fall back to an all-defaults config (mock provider, console notifier).
     return config_from_dict({"provider": {"type": "mock"}, "notifier": "console"})
 
@@ -120,11 +155,16 @@ async def _serve_api(config: AirWatchConfig, engine) -> None:
 
 async def _serve_map(config: AirWatchConfig, engine) -> None:
     try:
+        from .web import BindHostResolutionError, create_map_app, resolve_bind_host
+
+        try:
+            host = resolve_bind_host(config.map.host, config.map.interface)
+        except BindHostResolutionError as error:
+            logging.getLogger("airwatch.cli").warning("map UI not started: %s", error)
+            return
+
         import uvicorn
 
-        from .web import create_map_app, resolve_bind_host
-
-        host = resolve_bind_host(config.map.host, config.map.interface)
         app = create_map_app(engine, config)
         logging.getLogger("airwatch.cli").info(
             "map UI listening on http://%s:%d", host, config.map.port
@@ -212,6 +252,33 @@ async def _cmd_geofences(args: argparse.Namespace) -> int:
     return 0
 
 
+def _positive_integer(value: str) -> int:
+    try:
+        result = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("must be an integer of at least 1") from error
+    if result < 1:
+        raise argparse.ArgumentTypeError("must be an integer of at least 1")
+    return result
+
+
+def _nonnegative_finite_float(value: str) -> float:
+    try:
+        result = float(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("must be a finite nonnegative number") from error
+    if result < 0 or not math.isfinite(result):
+        raise argparse.ArgumentTypeError("must be a finite nonnegative number")
+    return result
+
+
+def _detection_limit(value: str) -> int:
+    result = _positive_integer(value)
+    if result > 1000:
+        raise argparse.ArgumentTypeError("must be an integer between 1 and 1000")
+    return result
+
+
 def _build_parser() -> argparse.ArgumentParser:
     # Shared options usable both before AND after the subcommand
     # (e.g. `airwatch -v run` and `airwatch run -v` both work). SUPPRESS keeps
@@ -239,8 +306,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sim = sub.add_parser("simulate", help="run the pipeline locally over synthetic data",
                          parents=[common])
-    sim.add_argument("--cycles", type=int, default=60, help="number of poll cycles to run")
-    sim.add_argument("--delay", type=float, default=0.0, help="seconds to sleep between cycles")
+    sim.add_argument("--cycles", type=_positive_integer, default=60,
+                     help="number of poll cycles to run (at least 1)")
+    sim.add_argument("--delay", type=_nonnegative_finite_float, default=0.0,
+                     help="seconds to sleep between cycles (finite and nonnegative)")
     sim.add_argument("--synthetic", action="store_true", help="force the synthetic mock provider")
     sim.add_argument("--no-maps", action="store_true", help="disable map snapshot rendering")
     sim.set_defaults(func=_cmd_simulate)
@@ -248,7 +317,7 @@ def _build_parser() -> argparse.ArgumentParser:
     det = sub.add_parser("detections", help="query stored detections", parents=[common])
     det.add_argument("--type", help="filter by detection type")
     det.add_argument("--icao", help="filter by aircraft ICAO hex")
-    det.add_argument("--limit", type=int, default=50)
+    det.add_argument("--limit", type=_detection_limit, default=50)
     det.set_defaults(func=_cmd_detections)
 
     gf = sub.add_parser("geofences", help="list configured geofences", parents=[common])
@@ -274,6 +343,9 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         return asyncio.run(args.func(args))
+    except _ConfigLoadError as error:
+        print(f"airwatch: {error}", file=sys.stderr)
+        return 2
     except KeyboardInterrupt:
         print("\ninterrupted", file=sys.stderr)
         return 130

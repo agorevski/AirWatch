@@ -12,6 +12,10 @@ import abc
 from ..models import Aircraft
 
 
+class ProviderPayloadError(ValueError):
+    """Raised when a provider response lacks a valid aircraft collection."""
+
+
 class AircraftProvider(abc.ABC):
     """Abstract base class for all ADS-B providers."""
 
@@ -22,9 +26,9 @@ class AircraftProvider(abc.ABC):
     async def get_aircraft(self) -> list[Aircraft]:
         """Return the current snapshot of observed aircraft.
 
-        Implementations should be resilient: on a transient fetch error they
-        should raise (so the engine can log and continue) rather than return
-        partial/garbage data.
+        A valid empty aircraft array returns an empty list. Transport failures
+        and invalid response envelopes raise so the engine can log and continue
+        on its next cycle; invalid individual rows may still be skipped.
         """
         raise NotImplementedError
 

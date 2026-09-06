@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import logging
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from airwatch.models import Aircraft
@@ -17,6 +20,14 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("airwatch.enrichment")
 
+_CACHE_SECONDS = 60.0
+
+
+@dataclass(slots=True)
+class _CacheEntry:
+    metadata: dict[str, str]
+    expires_at: float
+
 
 class EnrichmentService:
     """Apply optional metadata enrichment, classification, and whitelist checks."""
@@ -27,11 +38,13 @@ class EnrichmentService:
         whitelist: Whitelist | None = None,
         faa: FaaRegistry | None = None,
         opensky: OpenSkyClient | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.whitelist = whitelist or Whitelist()
         self.faa = faa or FaaRegistry(enabled=False)
         self.opensky = opensky or OpenSkyClient(enabled=False)
-        self._cache: dict[str, dict[str, str]] = {}
+        self._clock = clock
+        self._cache: dict[str, _CacheEntry] = {}
 
     @classmethod
     def from_config(cls, cfg: AirWatchConfig) -> EnrichmentService:
@@ -77,9 +90,13 @@ class EnrichmentService:
     async def _metadata_for(self, aircraft: Aircraft) -> dict[str, str]:
         cache_key = (aircraft.icao or "").strip().lower()
         metadata: dict[str, str] = {}
-        if cache_key and cache_key in self._cache:
-            metadata = dict(self._cache[cache_key])
+        now = self._clock()
+        cached = self._cache.get(cache_key) if cache_key else None
+        if cached is not None and now < cached.expires_at:
+            cache_hit = True
+            metadata = dict(cached.metadata)
         else:
+            cache_hit = False
             if aircraft.registration:
                 _merge_missing(metadata, await self._safe_faa_registration_lookup(aircraft.registration))
             elif aircraft.icao:
@@ -93,7 +110,13 @@ class EnrichmentService:
             _merge_missing(metadata, await self._safe_faa_registration_lookup(registration))
 
         if cache_key:
-            self._cache[cache_key] = dict(metadata)
+            if cache_hit and cached is not None:
+                cached.metadata = dict(metadata)
+            else:
+                self._cache[cache_key] = _CacheEntry(
+                    dict(metadata),
+                    self._clock() + _CACHE_SECONDS,
+                )
         return metadata
 
     async def _safe_faa_registration_lookup(self, registration: str) -> dict[str, str] | None:

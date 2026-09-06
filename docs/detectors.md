@@ -58,6 +58,11 @@ All detectors return `Detection` objects with confidence clamped to 0-100. If th
 | `max_speed_kt` | `25.0` |
 | `radius_miles` | `0.5` |
 | `min_duration_minutes` | `20.0` |
+| `max_observation_gap_seconds` | `None` |
+
+When set to a finite positive number, `max_observation_gap_seconds` splits
+candidate runs at larger sampling gaps. The bound prevents an unobserved gap
+from contributing duration; it does not prove continuous observation.
 
 **Confidence:** `40 + duration_score * 35 + tightness_score * 15 + speed_score * 10`, where longer duration, smaller radius, and slower average speed raise confidence.
 
@@ -74,6 +79,11 @@ All detectors return `Detection` objects with confidence clamped to 0-100. If th
 | `max_altitude_ft` | `2500.0` |
 | `max_speed_kt` | `120.0` |
 | `min_duration_minutes` | `15.0` |
+| `max_observation_gap_seconds` | `None` |
+
+When set to a finite positive number, `max_observation_gap_seconds` splits
+candidate runs at larger sampling gaps. The bound prevents an unobserved gap
+from contributing duration; it does not prove continuous observation.
 
 **Confidence:** `45 + duration_score * 35 + altitude_score * 20`, where lower average altitude and longer duration increase confidence.
 
@@ -88,6 +98,11 @@ All detectors return `Detection` objects with confidence clamped to 0-100. If th
 | Option | Default |
 |---|---:|
 | `thresholds_minutes` | `[30, 60, 120]` |
+| `max_observation_gap_seconds` | `None` |
+
+When set to a finite positive number, `max_observation_gap_seconds` splits
+candidate runs at larger sampling gaps. The bound prevents an unobserved gap
+from contributing duration; it does not prove continuous observation.
 
 **Confidence:** `50 + tier_index * 12 + overage_score`, where `tier_index` is 1-based and `overage_score` is capped at 15.
 
@@ -97,7 +112,10 @@ All detectors return `Detection` objects with confidence clamped to 0-100. If th
 
 **Purpose:** alert on aircraft active inside a geofence during configured night hours.
 
-**Logic:** selects points inside the geofence, then points whose UTC hour is inside the configured night window. Fire when at least one in-geofence point is during night hours.
+**Logic:** selects points inside the geofence, then points whose UTC hour is inside
+the configured night window. Offset-aware timestamps are converted to UTC; naive
+timestamps are treated as UTC for compatibility. Fire when at least one
+in-geofence point is during night hours.
 
 | Setting | Default |
 |---|---:|

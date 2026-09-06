@@ -13,7 +13,13 @@ from ..models import Aircraft, Track
 
 
 class TrackStore(abc.ABC):
-    """Stores recent aircraft positions and reconstructs tracks."""
+    """Stores recent aircraft positions and reconstructs tracks.
+
+    Implementations retain observations at or after ``now - ttl_seconds``.
+    Query windows may narrow that retained range but never extend it, and
+    :meth:`get_latest` returns ``None`` when its observation is older than the
+    retention cutoff.
+    """
 
     @abc.abstractmethod
     async def add_aircraft(self, aircraft: Aircraft) -> None:
@@ -36,7 +42,7 @@ class TrackStore(abc.ABC):
         """Return the most recent full Aircraft state for an ICAO, if any."""
 
     async def prune(self) -> int:
-        """Remove points older than the configured TTL. Returns count removed."""
+        """Remove expired track points and return the number of points removed."""
         return 0
 
     async def close(self) -> None:

@@ -11,6 +11,8 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from .models import is_finite_number
+
 EARTH_RADIUS_MILES = 3958.7613
 EARTH_RADIUS_KM = 6371.0088
 MILES_PER_KM = 0.621371
@@ -85,9 +87,11 @@ def point_in_polygon(lat: float, lon: float, polygon: Sequence[tuple[float, floa
 
 @dataclass(slots=True)
 class Geofence:
-    """A named monitored region. Either a radius (circle) or a polygon.
+    """A named monitored region with a complete circle or valid polygon.
 
-    `contains(lat, lon)` is the single method detectors/engine rely on.
+    Circle coordinates and polygon vertices must be finite and in latitude/
+    longitude range. A radius must be finite and non-negative. Polygon-only
+    geometry may omit its center or provide a complete, valid center pair.
     """
 
     name: str
@@ -98,6 +102,52 @@ class Geofence:
     id: int | None = None
 
     def __post_init__(self) -> None:
+        for field_name, value, minimum, maximum in (
+            ("center_lat", self.center_lat, -90.0, 90.0),
+            ("center_lon", self.center_lon, -180.0, 180.0),
+        ):
+            if value is None:
+                continue
+            if isinstance(value, bool) or not is_finite_number(value):
+                raise ValueError(f"{field_name} must be a finite number")
+            if not minimum <= value <= maximum:
+                raise ValueError(f"{field_name} must be between {minimum:g} and {maximum:g}")
+
+        complete_center = self.center_lat is not None and self.center_lon is not None
+        if (self.center_lat is None) != (self.center_lon is None):
+            missing = "center_lat" if self.center_lat is None else "center_lon"
+            if self.radius_miles is not None:
+                raise ValueError(f"{missing} is required when radius_miles is supplied")
+            raise ValueError(f"{missing} is required when a polygon center is supplied")
+
+        if self.radius_miles is not None:
+            if not complete_center:
+                missing = "center_lat" if self.center_lat is None else "center_lon"
+                raise ValueError(f"{missing} is required when radius_miles is supplied")
+            if isinstance(self.radius_miles, bool) or not is_finite_number(self.radius_miles):
+                raise ValueError("radius_miles must be a finite number")
+            if self.radius_miles < 0:
+                raise ValueError("radius_miles must be greater than or equal to zero")
+
+        if self.polygon:
+            if len(self.polygon) < 3:
+                raise ValueError("polygon must contain at least 3 vertices")
+            for index, vertex in enumerate(self.polygon):
+                if (
+                    not isinstance(vertex, (list, tuple))
+                    or len(vertex) != 2
+                ):
+                    raise ValueError(f"polygon vertex {index} must contain exactly 2 coordinates")
+                lat, lon = vertex
+                if isinstance(lat, bool) or not is_finite_number(lat):
+                    raise ValueError(f"polygon vertex {index} latitude must be a finite number")
+                if isinstance(lon, bool) or not is_finite_number(lon):
+                    raise ValueError(f"polygon vertex {index} longitude must be a finite number")
+                if not -90 <= lat <= 90:
+                    raise ValueError(f"polygon vertex {index} latitude must be between -90 and 90")
+                if not -180 <= lon <= 180:
+                    raise ValueError(f"polygon vertex {index} longitude must be between -180 and 180")
+
         is_radius = (
             self.center_lat is not None
             and self.center_lon is not None
@@ -112,14 +162,19 @@ class Geofence:
 
     @property
     def kind(self) -> str:
-        return "radius" if self.radius_miles is not None and self.center_lat is not None else "polygon"
+        complete_circle = (
+            self.center_lat is not None
+            and self.center_lon is not None
+            and self.radius_miles is not None
+        )
+        return "radius" if complete_circle else "polygon"
 
     def contains(self, lat: float, lon: float) -> bool:
         if self.kind == "radius":
-            return (
-                haversine_miles(self.center_lat, self.center_lon, lat, lon)  # type: ignore[arg-type]
-                <= self.radius_miles  # type: ignore[operator]
-            )
+            assert self.center_lat is not None
+            assert self.center_lon is not None
+            assert self.radius_miles is not None
+            return haversine_miles(self.center_lat, self.center_lon, lat, lon) <= self.radius_miles
         return point_in_polygon(lat, lon, self.polygon)
 
     def distance_from_center_miles(self, lat: float, lon: float) -> float | None:
