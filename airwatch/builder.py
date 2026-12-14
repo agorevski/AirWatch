@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import AsyncExitStack
+from functools import partial
 from typing import cast
 
 from .cache import build_track_store
@@ -32,6 +33,7 @@ async def build_engine(
     notifier_kind: str | None = None,
     store_backend: str | None = None,
     use_maps: bool = True,
+    use_basemap: bool = True,
 ) -> DetectionEngine:
     """Construct and wire a DetectionEngine.
 
@@ -70,7 +72,7 @@ async def build_engine(
             try:
                 from .maps import render_track_snapshot
 
-                map_renderer = render_track_snapshot
+                map_renderer = partial(render_track_snapshot, use_basemap=use_basemap)
             except Exception:
                 logger.warning("map rendering unavailable", exc_info=True)
 

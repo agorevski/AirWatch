@@ -65,7 +65,9 @@ python -m airwatch simulate
 python -m airwatch geofences
 ```
 
-The default local path uses the mock provider, an in-memory store, and console alerts. To keep a simulation short:
+`simulate` uses the mock provider, an in-memory store, and console alerts even with a live configuration. It skips PostgreSQL and OpenSky, and renders snapshots without downloading map tiles. A configured mock replay file is used unless you pass `--synthetic`.
+
+To keep a simulation short:
 
 ```bash
 python -m airwatch simulate --cycles 3 --no-maps

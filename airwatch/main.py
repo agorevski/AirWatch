@@ -184,17 +184,19 @@ async def _cmd_simulate(args: argparse.Namespace) -> int:
     """Run the pipeline locally for a fixed number of cycles and print results."""
     from .builder import build_engine
 
-    raw_config = _load(args.config)
-    # Force a fully-local configuration regardless of the file's provider.
-    if args.synthetic or raw_config.provider.type != "mock":
-        raw_config.provider.type = "mock"
-        raw_config.provider.options.setdefault("scenario", "synthetic")
+    config = _load(args.config)
+    if args.synthetic or config.provider.type.strip().lower() != "mock":
+        config.provider.options["scenario"] = "synthetic"
+    config.provider.type = "mock"
+    config.database.enabled = False
+    config.enrichment.pop("opensky", None)
 
     engine = await build_engine(
-        raw_config,
+        config,
         notifier_kind="console",
         store_backend="memory",
         use_maps=not args.no_maps,
+        use_basemap=False,
     )
 
     total = 0

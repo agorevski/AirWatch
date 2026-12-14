@@ -4,6 +4,7 @@ import json
 import re
 import shlex
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import yaml
@@ -189,3 +190,41 @@ def test_shipped_docker_and_compose_commands_match_cli_contract():
 def test_makefile_quotes_overridden_config_path():
     makefile = Path("Makefile").read_text(encoding="utf-8")
     assert 'simulate --config "$(CONFIG)"' in makefile
+
+
+def test_simulate_keeps_live_services_offline(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused/airwatch")
+    config = tmp_path / "live.yaml"
+    config.write_text(
+        "provider: {type: dump1090}\n"
+        "database: {enabled: true, dsn: ENV}\n"
+        "enrichment: {opensky: {enabled: true}}\n"
+        "geofences: [{name: Test, lat: 47.61, lon: -122.33, radius_miles: 10}]\n"
+        "detectors: {unknown_aircraft: true}\n"
+    )
+    connect, fetch, basemap = AsyncMock(), AsyncMock(return_value=None), Mock()
+    monkeypatch.setattr("airwatch.db.repository.Repository.create", connect)
+    monkeypatch.setattr("airwatch.enrichment.opensky.OpenSkyClient._fetch", fetch)
+    monkeypatch.setattr("airwatch.maps.snapshot._maybe_add_basemap", basemap)
+
+    assert main(["simulate", "-c", str(config), "--cycles", "1"]) == 0
+    connect.assert_not_awaited()
+    fetch.assert_not_awaited()
+    basemap.assert_not_called()
+    assert list((tmp_path / "snapshots").glob("*.png"))
+
+
+@pytest.mark.parametrize(("flags", "expected"), [([], 0), (["--synthetic"], 1)])
+def test_simulate_replay_unless_synthetic_requested(tmp_path, capsys, flags, expected):
+    scenario = tmp_path / "empty.jsonl"
+    scenario.write_text('{"aircraft": []}\n')
+    config = tmp_path / "replay.yaml"
+    config.write_text(
+        f"provider: {{type: mock, scenario: '{scenario}'}}\n"
+        "database: {enabled: false}\n"
+        "geofences: [{name: Test, lat: 47.61, lon: -122.33, radius_miles: 10}]\n"
+        "detectors: {unknown_aircraft: true}\n"
+    )
+    assert main(["simulate", "-c", str(config), "--cycles", "1", "--no-maps", *flags]) == 0
+    assert f"simulate complete: {expected} detection(s)" in capsys.readouterr().out

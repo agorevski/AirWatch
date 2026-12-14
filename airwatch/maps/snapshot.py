@@ -22,6 +22,8 @@ def render_track_snapshot(
     geofence: Geofence | None = None,
     detection: Detection | None = None,
     title: str | None = None,
+    *,
+    use_basemap: bool = True,
 ) -> bytes:
     """Render a track and optional geofence to PNG bytes."""
     fig, ax = plt.subplots(figsize=(8, 6))
@@ -38,7 +40,8 @@ def render_track_snapshot(
 
         _set_axis_limits(ax, bounds)
         _set_aspect(ax, bounds)
-        _maybe_add_basemap(ax)
+        if use_basemap:
+            _maybe_add_basemap(ax)
 
         snapshot_title = title if title is not None else (detection.title if detection else "")
         ax.set_title(snapshot_title or "Track snapshot")
