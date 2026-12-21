@@ -16,6 +16,18 @@ from zipfile import ZipFile
 REQUIRED_MEMBERS = {
     "airwatch/db/schema.sql",
     "airwatch/web/index.html",
+    "airwatch/web/manifest.webmanifest",
+    "airwatch/web/sw.js",
+    "airwatch/web/trajectory.js",
+    "airwatch/web/icon-192.png",
+    "airwatch/web/icon-512.png",
+    "airwatch/web/icon.svg",
+    *(f"airwatch/web/{script}.js" for script in (
+        "dashboard", "feed", "mobile", "radar", "sky", "insights", "weather", "replay"
+    )),
+    *(f"airwatch/web/{style}.css" for style in (
+        "dashboard", "radar", "sky", "insights", "weather", "replay"
+    )),
 }
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -10,6 +11,7 @@ from airwatch.providers.base import ProviderPayloadError
 from airwatch.providers.dump1090 import Dump1090Provider
 from airwatch.providers.factory import build_provider
 from airwatch.providers.mock import MockProvider, synthetic_aircraft, write_sample_scenario
+from airwatch.providers.resilient import ProviderBackoffError
 
 
 async def test_mock_provider_synthetic_returns_aircraft_and_advances():
@@ -135,9 +137,7 @@ def test_adsb_parser_rejects_invalid_envelopes_without_echoing_payload(payload):
 def test_adsb_parser_preserves_ac_precedence_and_skips_invalid_rows():
     valid = {"hex": "ABC123", "lat": 47.61, "lon": -122.33}
     payload = {"ac": [valid, "invalid", {"hex": "NOPOS"}], "aircraft": []}
-    assert [aircraft.icao for aircraft in parse_adsb_aircraft(payload, source="test")] == [
-        "abc123"
-    ]
+    assert [aircraft.icao for aircraft in parse_adsb_aircraft(payload, source="test")] == ["abc123"]
 
     with pytest.raises(ProviderPayloadError, match="'ac'"):
         parse_adsb_aircraft({"ac": None, "aircraft": [valid]}, source="test")
@@ -178,3 +178,93 @@ async def test_http_providers_propagate_invalid_envelope(provider):
     provider._session = _FakeSession({"error": "unavailable"})
     with pytest.raises(ProviderPayloadError):
         await provider.get_aircraft()
+
+
+@pytest.mark.parametrize("scale", [1, 1000])
+def test_position_age_accounts_for_snapshot_delay_and_unknown_age(monkeypatch, scale):
+    received = datetime(2026, 1, 1, tzinfo=UTC)
+    monkeypatch.setattr("airwatch.providers.adsbexchange.utcnow", lambda: received)
+    row = {"hex": "abc123", "lat": 0, "lon": 0, "seen": 1}
+    payload = {
+        "now": (received.timestamp() - 5) * scale,
+        "ac": [row, dict(row, seen_pos="2.5"), dict(row, seen_pos=56)],
+    }
+    unknown, known = parse_adsb_aircraft(payload, source="test")
+    assert unknown.timestamp == received and unknown.ingested_at is None
+    assert known.ingested_at == received
+    assert known.timestamp == received - timedelta(seconds=7.5)
+
+
+@pytest.mark.parametrize("provider_cls", [Dump1090Provider, AdsbExchangeProvider])
+async def test_providers_skip_invalid_or_expired_fixes(provider_cls):
+    provider = provider_cls({"max_position_age_seconds": 10})
+    row = {"hex": "abc123", "lat": 90, "lon": -180}
+    rows = [dict(row, seen_pos=value) for value in (0, 10, 10.01, -1, "nan", "bad", True)]
+    rows.extend([dict(row, lat=91), dict(row, lon=-181), dict(row, lat=True)])
+    provider._session = _FakeSession(rows)
+    fresh, boundary = await provider.get_aircraft()
+    assert fresh.timestamp == fresh.ingested_at == boundary.ingested_at
+    assert fresh.timestamp - boundary.timestamp == timedelta(seconds=10)
+
+
+async def test_failover_obeys_each_interval_and_recovers_on_empty(monkeypatch):
+    now = 0
+    monkeypatch.setattr("airwatch.providers.resilient.monotonic", lambda: now)
+    provider = build_provider(
+        ProviderConfig(
+            type="adsbexchange",
+            poll_interval_seconds=10,
+            options={
+                "api_key": "primary-only",
+                "max_backoff_seconds": 30,
+                "failover": {"type": "dump1090", "poll_interval_seconds": 15},
+            },
+        )
+    )
+    primary, secondary = (source.provider for source in provider.sources)
+    assert "api-auth" not in secondary.headers
+    primary.get_aircraft = AsyncMock(
+        side_effect=[TimeoutError(), ProviderPayloadError(), [], TimeoutError()]
+    )
+    secondary.get_aircraft = AsyncMock(return_value=[])
+    primary.close = AsyncMock()
+    secondary.close = AsyncMock()
+    async with provider:
+        assert await provider.get_aircraft() == []
+        assert provider.active_source == "dump1090"
+        assert provider.retry_after_seconds == 15
+        now = 10
+        with pytest.raises(ProviderBackoffError):
+            await provider.get_aircraft()
+        now = 15
+        await provider.get_aircraft()
+        now = 20
+        with pytest.raises(ProviderPayloadError):
+            await provider.get_aircraft()
+        now = 49
+        await provider.get_aircraft()
+        assert provider.active_source == "dump1090"
+        now = 50
+        assert await provider.get_aircraft() == []
+        assert provider.active_source == "adsbexchange"
+        now = 60
+        with pytest.raises(TimeoutError):
+            await provider.get_aircraft()
+        now = 80
+        primary.get_aircraft = AsyncMock(return_value=[])
+        await provider.get_aircraft()
+        primary.get_aircraft.assert_awaited_once()
+        assert secondary.get_aircraft.await_count == 3
+    primary.close.assert_awaited_once()
+    secondary.close.assert_awaited_once()
+
+
+async def test_no_failover_during_backoff_does_not_report_empty_success(monkeypatch):
+    provider = build_provider(ProviderConfig(type="dump1090", poll_interval_seconds=5))
+    poll = AsyncMock(side_effect=TimeoutError())
+    monkeypatch.setattr(Dump1090Provider, "get_aircraft", poll)
+    with pytest.raises(TimeoutError):
+        await provider.get_aircraft()
+    with pytest.raises(ProviderBackoffError):
+        await provider.get_aircraft()
+    poll.assert_awaited_once()

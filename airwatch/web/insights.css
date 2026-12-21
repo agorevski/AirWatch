@@ -1,0 +1,36 @@
+#insights { font-variant-numeric: tabular-nums; }
+#insights .row { padding-block: 4px; }
+#insights .row strong { text-align: right; }
+#insights .row h2 { margin: 0; }
+#insights p { margin: 6px 0 12px; font-size: 12px; color: var(--muted); }
+#insights .ins-warning { color: var(--warn); font-weight: 600; }
+#insights #ins-narrative { color: inherit; line-height: 1.5; overflow-wrap: anywhere; }
+#insights #ins-chart button.ins-partial { border-bottom: 2px dashed var(--warn); }
+#insights .ins-controls, #insights #ins-totals { display: flex; gap: 6px; flex-wrap: wrap; }
+#insights .ins-controls button { flex: 1 0 auto; }
+#insights #ins-totals div {
+  flex: 1;
+  padding: 8px 4px;
+  border-radius: 8px;
+  background: var(--bg);
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+#insights #ins-totals strong { display: block; color: var(--accent); font-size: 21px; }
+#insights #ins-chart {
+  display: flex;
+  gap: 2px;
+  height: 80px;
+  margin-top: 12px;
+  border-bottom: 1px solid var(--line);
+}
+#insights #ins-chart button {
+  min-width: 0;
+  flex: 1;
+  padding: 0;
+  border: none;
+  border-radius: 3px 3px 0 0;
+  background: linear-gradient(to top, var(--accent) var(--height), var(--bg) var(--height));
+}
+#insights #ins-chart button:is(:focus, :hover) { outline: 2px solid var(--warn); outline-offset: -1px; }

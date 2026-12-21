@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -203,3 +205,26 @@ async def test_engine_provider_payload_failure_aborts_only_that_cycle(
     assert store.active_calls == 1
     assert detector.calls >= 1
     assert notifier.sent == []
+    assert list(engine.poll_results) == [False, True]
+    assert not engine.poll_failed
+    assert engine.poll_latency_ms is not None
+
+
+async def test_live_scheduler_drains_archive_before_shutdown(aircraft_factory):
+    provider = AsyncMock(retry_after_seconds=0.0)
+    observation = aircraft_factory()
+    engine = DetectionEngine(
+        config_from_dict({}), provider, InMemoryTrackStore(), [], NullNotifier()
+    )
+
+    async def final_poll():
+        engine.stop()
+        return [observation]
+
+    provider.get_aircraft.side_effect = final_poll
+    engine.history = Mock()
+    engine.insights = Mock()
+    engine.history.record.side_effect = OSError("archive offline")
+    await asyncio.wait_for(engine.run_forever(), timeout=3)
+    engine.history.record.assert_called_once_with([observation], [])
+    engine.insights.record.assert_called_once_with([observation], [], [])

@@ -7,7 +7,7 @@ from typing import Any
 import aiohttp
 
 from ..models import Aircraft
-from .adsbexchange import parse_adsb_aircraft
+from .adsbexchange import parse_adsb_aircraft, position_age_limit
 from .base import AircraftProvider
 
 DEFAULT_URL = "http://localhost:8080/data/aircraft.json"
@@ -22,6 +22,7 @@ class Dump1090Provider(AircraftProvider):
         options = options or {}
         self.url = str(options.get("url") or DEFAULT_URL)
         self.timeout_seconds = float(options.get("timeout_seconds", 10))
+        self.max_position_age_seconds = position_age_limit(options)
         # Avoid brotli: some remote tar1090/readsb deployments sit behind a proxy
         # that returns Content-Encoding: br, which fails on environments whose
         # brotli binding has an incompatible decompress() signature.
@@ -38,7 +39,9 @@ class Dump1090Provider(AircraftProvider):
         async with session.get(self.url, headers=self.headers) as response:
             response.raise_for_status()
             payload = await response.json(content_type=None)
-        return parse_adsb_aircraft(payload, source=self.name, require_position=True)
+        return parse_adsb_aircraft(
+            payload, source=self.name, max_position_age_seconds=self.max_position_age_seconds
+        )
 
     async def close(self) -> None:
         if self._session and not self._session.closed:

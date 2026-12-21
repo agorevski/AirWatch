@@ -21,6 +21,7 @@ import logging
 import math
 import os
 import sys
+from pathlib import Path
 
 import yaml
 
@@ -104,6 +105,24 @@ async def _cmd_run(args: argparse.Namespace) -> int:
 
     map_task = None
     if config.map.enabled and not args.no_webmap:
+        root = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state") / "airwatch"
+        mode = "simulation" if config.provider.type == "mock" else "live"
+        try:
+            from .history import History
+
+            root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            engine.history = History(root / f"{mode}-history.sqlite3")
+        except Exception:
+            logging.getLogger("airwatch.cli").warning("flight history unavailable", exc_info=True)
+        try:
+            from .web.insights import Insights
+
+            root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            engine.insights = Insights(
+                root / f"{mode}.sqlite3", poll_seconds=config.provider.poll_interval_seconds
+            )
+        except Exception:
+            logging.getLogger("airwatch.cli").warning("map analytics unavailable", exc_info=True)
         map_task = asyncio.ensure_future(_serve_map(config, engine))
 
     # Start the Discord bot (slash commands) if the notifier is Discord-backed.

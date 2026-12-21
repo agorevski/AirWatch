@@ -24,6 +24,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+browser = ["playwright>=1.45"]
 maps = ["contextily>=1.5", "folium>=0.16"]
 dev = [
     "pytest>=8.0",
@@ -43,7 +44,7 @@ include = ["airwatch*"]
 
 [tool.setuptools.package-data]
 "airwatch.db" = ["schema.sql"]
-"airwatch.web" = ["*.html"]
+"airwatch.web" = ["*.html", "*.js", "*.css", "*.svg", "*.webmanifest", "*.png"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

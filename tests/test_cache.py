@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import json
-from datetime import timedelta
+from datetime import timedelta, timezone
 
 import pytest
 
@@ -97,6 +98,87 @@ async def test_track_store_out_of_order_points_remain_chronological_and_latest_i
         assert [point.latitude for point in track.points] == [1, 5]
         latest = await store.get_latest("ABC123")
         assert latest is not None and latest.latitude == 5
+    finally:
+        await store.close()
+
+
+@pytest.mark.parametrize("backend", ["memory", "redis"])
+async def test_track_store_replays_and_corrections(backend, aircraft_factory, base_time, monkeypatch):
+    now = [base_time + timedelta(seconds=600)]
+    store = await _contract_store(backend, monkeypatch, now)
+    try:
+        first = aircraft_factory(timestamp=base_time, latitude=1)
+        newest = aircraft_factory(timestamp=now[0], latitude=2)
+        await store.add_many([first, newest, first, newest])
+        assert [p.latitude for p in (await store.get_track("abc123")).points] == [1, 2]
+
+        local = now[0].astimezone(timezone(timedelta(hours=3)))
+        corrected = aircraft_factory(icao=" abc123 ", timestamp=local, latitude=3, callsign="NEW")
+        await store.add_aircraft(corrected)
+        await store.add_aircraft(
+            aircraft_factory(timestamp=base_time.replace(tzinfo=None), latitude=4, callsign="OLD")
+        )
+        track = await store.get_track("ABC123")
+        assert [(p.timestamp, p.latitude) for p in track.points] == [(base_time, 4), (now[0], 3)]
+        assert track.callsign == "NEW"
+        assert await store.get_latest("abc123") == corrected
+
+        now[0] += timedelta(microseconds=1)
+        await store.add_aircraft(first)
+        assert [p.latitude for p in (await store.get_track("abc123")).points] == [3]
+        assert await store.get_latest("abc123") == corrected
+    finally:
+        await store.close()
+
+
+@pytest.mark.parametrize("backend", ["memory", "redis"])
+async def test_track_store_concurrent_writers(backend, aircraft_factory, base_time, monkeypatch):
+    now = [base_time + timedelta(seconds=10)]
+    store = await _contract_store(backend, monkeypatch, now)
+    try:
+        observations = [
+            aircraft_factory(timestamp=base_time + timedelta(seconds=i), latitude=i)
+            for i in (5, 3, 10, 1, 3, 7)
+        ]
+        await asyncio.gather(*(store.add_aircraft(ac) for ac in observations))
+        assert [p.latitude for p in (await store.get_track("abc123")).points] == [1, 3, 5, 7, 10]
+        assert await store.get_latest("abc123") == observations[2]
+        assert await store.list_active(within_seconds=1) == ["abc123"]
+    finally:
+        await store.close()
+
+
+async def test_redis_retries_conflicting_write_and_expires_all_keys(
+    aircraft_factory, base_time, monkeypatch
+):
+    now = [base_time + timedelta(seconds=10)]
+    store = await _contract_store("redis", monkeypatch, now)
+    client = store._client
+    other = RedisTrackStore(client, ttl_seconds=600)
+    newest = aircraft_factory(timestamp=now[0], latitude=9)
+    transaction = client.transaction
+
+    async def race(update, *keys):
+        monkeypatch.setattr(client, "transaction", transaction)
+        competing = True
+
+        async def interleave(pipe):
+            nonlocal competing
+            await update(pipe)
+            if competing:
+                competing = False
+                await other.add_aircraft(newest)
+
+        return await transaction(interleave, *keys)
+
+    monkeypatch.setattr(client, "transaction", race)
+    try:
+        await store.add_aircraft(aircraft_factory(timestamp=base_time, latitude=1))
+        assert [p.latitude for p in (await store.get_track("abc123")).points] == [1, 9]
+        assert await store.get_latest("abc123") == newest
+        assert await store.list_active(within_seconds=1) == ["abc123"]
+        for key in (store._track_key("abc123"), store._latest_key("abc123"), store.active_key):
+            assert 0 < await client.ttl(key) <= 600
     finally:
         await store.close()
 

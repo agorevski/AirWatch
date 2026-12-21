@@ -9,6 +9,14 @@ provider:
   # `mock` requires no external services and is the default for local testing.
   type: mock
   poll_interval_seconds: 30
+  # Live providers: omit fixes older than this age when supplied by the source.
+  # max_position_age_seconds: 60
+  # max_backoff_seconds: 300
+  # Optional independent live source used when the primary fails:
+  # failover:
+  #   type: dump1090
+  #   url: http://localhost:8080/data/aircraft.json
+  #   poll_interval_seconds: 30
   # Provider-specific options live here, e.g. for adsbexchange:
   # api_key: ${ADSBX_API_KEY}
   # For dump1090/readsb/tar1090:

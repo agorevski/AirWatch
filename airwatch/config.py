@@ -249,8 +249,10 @@ def config_from_dict(raw: dict[str, Any]) -> AirWatchConfig:
 
     prov_raw = _mapping(raw.get("provider"), "provider")
     provider = ProviderConfig(
-        type=prov_raw.get("type", "mock"),
-        poll_interval_seconds=int(prov_raw.get("poll_interval_seconds", 30)),
+        type=_nonblank_string(prov_raw.get("type"), "provider.type", "mock").strip().lower(),
+        poll_interval_seconds=_bounded_integer(
+            prov_raw.get("poll_interval_seconds"), "provider.poll_interval_seconds", 30, 1
+        ),
         options={k: v for k, v in prov_raw.items() if k not in {"type", "poll_interval_seconds"}},
     )
 

@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from airwatch.geo import Geofence
-from airwatch.models import Aircraft, Detection
+from airwatch.models import Aircraft, Detection, TrackPoint
 
 
 class RepositoryNotReadyError(RuntimeError):
@@ -56,20 +57,40 @@ class Repository:
             return
         await self._pool.executemany(_INSERT_TRACK_SQL, [_aircraft_params(a) for a in aircraft])
 
-    async def insert_detection(self, detection: Detection) -> int:
-        """Insert a detection and return its database id."""
-        row_id = await self._pool.fetchval(
+    async def replay(
+        self, icao: str, start: datetime, end: datetime, event_limit: int
+    ) -> tuple[list[TrackPoint], list[dict[str, Any]]]:
+        """Read at most a day of 1 Hz positions and recent detection markers."""
+        rows = await self._pool.fetch(
             """
-            INSERT INTO detections (
-                aircraft_icao, detection_type, confidence, first_seen, last_seen,
-                geofence_name, callsign, registration, lat, lon, altitude_ft,
-                title, summary, metadata_json
-            )
-            VALUES (
-                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb
-            )
-            RETURNING id
+            SELECT lat AS latitude, lon AS longitude, altitude_ft, ground_speed AS ground_speed_kt,
+                   heading, "timestamp"
+            FROM aircraft_tracks
+            WHERE icao = $1 AND "timestamp" BETWEEN $2 AND $3
+              AND lat BETWEEN -90 AND 90 AND lon BETWEEN -180 AND 180
+            ORDER BY "timestamp" DESC LIMIT 86401
             """,
+            icao,
+            start,
+            end,
+        )
+        events = await self._pool.fetch(
+            """
+            SELECT detection_type, last_seen, confidence, lat AS latitude, lon AS longitude
+            FROM detections
+            WHERE aircraft_icao = $1 AND last_seen BETWEEN $2 AND $3
+            ORDER BY last_seen DESC LIMIT $4
+            """,
+            icao,
+            start,
+            end,
+            event_limit,
+        )
+        return [TrackPoint.from_dict(dict(r)) for r in rows], [dict(e) for e in events]
+
+    async def insert_detection(self, detection: Detection) -> int:
+        """Return the original id even if an earlier commit went unacknowledged."""
+        params = (
             detection.icao,
             detection.detection_type,
             detection.confidence,
@@ -83,7 +104,23 @@ class Repository:
             detection.altitude_ft,
             detection.title,
             detection.summary,
-            json.dumps(detection.metadata or {}),
+            json.dumps(detection.metadata or {}, sort_keys=True),
+        )
+        row_id = await self._pool.fetchval(
+            """
+            INSERT INTO detections (
+                aircraft_icao, detection_type, confidence, first_seen, last_seen,
+                geofence_name, callsign, registration, lat, lon, altitude_ft,
+                title, summary, metadata_json, write_key
+            )
+            VALUES (
+                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15
+            )
+            ON CONFLICT (write_key) DO UPDATE SET write_key = EXCLUDED.write_key
+            RETURNING id
+            """,
+            *params,
+            _write_key(params),
         )
         return int(row_id)
 
@@ -200,7 +237,7 @@ class Repository:
 _INSERT_TRACK_SQL = """
 INSERT INTO aircraft_tracks (
     icao, callsign, registration, lat, lon, altitude_ft, ground_speed,
-    heading, vertical_rate, geom, "timestamp"
+    heading, vertical_rate, geom, "timestamp", write_key
 )
 VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9,
@@ -208,8 +245,9 @@ VALUES (
         WHEN $4 IS NOT NULL AND $5 IS NOT NULL THEN ST_SetSRID(ST_MakePoint($5, $4), 4326)
         ELSE NULL
     END,
-    $10
+    $10, $11
 )
+ON CONFLICT (write_key, "timestamp") DO NOTHING
 """
 
 _VERIFY_SCHEMA_SQL = """
@@ -235,8 +273,17 @@ async def _verify_schema(conn: Any) -> None:
         raise RepositoryNotReadyError(missing)
 
 
+def _write_key(params: tuple[Any, ...]) -> bytes:
+    """Fingerprint the persisted values, not just the aircraft or alert type."""
+    values = [
+        value.astimezone(UTC).isoformat() if isinstance(value, datetime) else value
+        for value in params
+    ]
+    return hashlib.sha256(json.dumps(values).encode()).digest()
+
+
 def _aircraft_params(aircraft: Aircraft) -> tuple[Any, ...]:
-    return (
+    params = (
         aircraft.icao,
         aircraft.callsign,
         aircraft.registration,
@@ -248,6 +295,7 @@ def _aircraft_params(aircraft: Aircraft) -> tuple[Any, ...]:
         aircraft.vertical_rate,
         aircraft.timestamp,
     )
+    return (*params, _write_key(params))
 
 
 def _detection_row_to_dict(row: Any) -> dict[str, Any]:

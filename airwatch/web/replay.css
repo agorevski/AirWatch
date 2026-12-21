@@ -1,0 +1,129 @@
+#replay {
+  border: 1px solid var(--line);
+  font-size: 13px;
+  overscroll-behavior: contain;
+  padding-block: 0;
+  scroll-padding-block: 56px 82px;
+}
+#replay > .rp-row:first-child, #replay .rp-controls {
+  position: sticky;
+  background: var(--panel);
+  z-index: 1;
+  padding-block: 5px;
+}
+#replay > .rp-row:first-child { top: 0; border-bottom: 1px solid var(--line); }
+#replay .rp-controls { bottom: 0; border-top: 1px solid var(--line); }
+#replay #rp-list summary { padding-block: 12px; color: var(--accent); }
+#replay #rp-list button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin-bottom: 6px;
+  overflow-wrap: anywhere;
+}
+#replay .rp-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: space-between;
+}
+#replay .rp-row + .rp-row { margin-top: 5px; }
+#replay strong {
+  margin-right: auto;
+  font: bold 15px ui-monospace, monospace;
+  overflow-wrap: anywhere;
+}
+#replay :is(input, select, button) {
+  margin: 0;
+  width: auto;
+  padding: 4px 7px;
+  font-size: inherit;
+  min-height: 44px;
+}
+#replay label { flex: none; color: var(--muted); }
+#replay #rp-end { flex: 1; min-width: 0; }
+#replay #rp-close { flex: 0 0 44px; font-size: 20px; line-height: 1; }
+#replay [role="status"]:not(:empty) { margin-top: 8px; color: var(--warn); }
+#replay #rp-play:enabled { background: var(--accent); color: var(--panel); min-width: 58px; }
+.rp-scale {
+  display: flex;
+  justify-content: space-around;
+  font-size: 11px;
+  color: var(--muted);
+  margin: 8px 0;
+}
+.rp-scale span::before {
+  content: "";
+  display: inline-block;
+  width: 11px;
+  height: 4px;
+  border-radius: 2px;
+  margin: 0 4px 2px 0;
+  background: #36dfb4;
+}
+.rp-scale span:nth-child(2)::before { background: #42bfff; }
+.rp-scale span:nth-child(3)::before { background: #ad91ff; }
+.rp-scale span:nth-child(4)::before { background: #ff89bb; }
+.rp-plot {
+  position: relative;
+  cursor: crosshair;
+  background: var(--bg);
+  color: var(--accent);
+}
+.rp-plot div + div { border-top: 1px solid var(--line); color: var(--warn); }
+.rp-plot output {
+  position: absolute;
+  font-weight: 700;
+  background: var(--panel);
+  padding: 0 4px;
+  border-radius: 4px;
+}
+.rp-plot svg { display: block; height: 34px; width: 100%; }
+.rp-plot path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+.rp-plot i { position: absolute; inset-block: 0; border-left: 1px dashed var(--text); }
+.rp-times { font-size: 11px; color: var(--muted); margin-top: 4px; }
+#rp-time { font-weight: 700; color: var(--text); font-size: 13px; }
+.rp-rail { position: relative; flex: 1; min-width: 0; }
+#replay .rp-rail input { display: block; width: 100%; cursor: pointer; padding: 0; }
+#rp-events { position: absolute; inset: auto 8px 0; }
+#replay #rp-events button {
+  position: absolute;
+  bottom: -6px;
+  transform: translateX(-50%);
+  padding: 5px 3px;
+  background: transparent;
+  border: none;
+  min-height: 0;
+}
+#rp-events button::before {
+  content: "";
+  display: block;
+  width: 7px;
+  height: 7px;
+  transform: rotate(45deg);
+  background: #ffc35c;
+  border: 1px solid #482d08;
+}
+@media (max-width: 420px) {
+  #replay { font-size: 12px; padding-inline: 8px; }
+  #replay :is(input, select, button) { padding-inline: 4px; }
+  #replay strong { font-size: 13px; }
+}
+@media (pointer: coarse) {
+  #replay #rp-events button { pointer-events: none; }
+  #replay :is(input, select) { font-size: 16px; }
+}
+@container (max-height: 500px) {
+  #replay { max-height: 82%; }
+  #replay > .rp-row:first-child { position: static; }
+}
+@container (max-height: 260px) {
+  #replay { inset-block-end: 0; max-height: 100%; scroll-padding-block: 0; }
+  #replay .rp-controls { position: static; }
+}

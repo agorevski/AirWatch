@@ -73,6 +73,28 @@ def test_hover_detector_fires_for_slow_tight_duration(radius_geofence, center, b
     assert det.metadata["max_radius_miles"] < 0.5
 
 
+def test_hover_bounds_dense_track_without_truncating_history(radius_geofence, base_time):
+    points = [
+        point_at(timestamp=base_time + timedelta(seconds=i * 5), speed_kt=0)
+        for i in range(17280)
+    ]
+    track = make_track(points)
+    det = assert_detection_fired(
+        run_detector(HoverDetector(), track, radius_geofence, lookback_minutes=25), "hover"
+    )
+    assert det.duration_minutes == 25
+    assert len(track.points) == 17280
+
+
+def test_hover_finds_longest_interior_run(radius_geofence, base_time):
+    points = [
+        point_at(timestamp=base_time + timedelta(minutes=i * 6), speed_kt=10, distance_miles=d)
+        for i, d in enumerate([2, 0, 0.1, 0, 0.1, 0, 2])
+    ]
+    det = assert_detection_fired(run_detector(HoverDetector(), make_track(points), radius_geofence), "hover")
+    assert det.duration_minutes == 24
+
+
 def test_hover_detector_ignores_fast_or_short_tracks(radius_geofence, center, base_time):
     fast = [
         point_at(center, bearing=i, distance_miles=0.05, timestamp=base_time + timedelta(minutes=i * 5), speed_kt=40)

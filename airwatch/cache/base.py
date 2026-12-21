@@ -18,12 +18,14 @@ class TrackStore(abc.ABC):
     Implementations retain observations at or after ``now - ttl_seconds``.
     Query windows may narrow that retained range but never extend it, and
     :meth:`get_latest` returns ``None`` when its observation is older than the
-    retention cutoff.
+    retention cutoff. Tracks contain one position per normalized ICAO and
+    UTC timestamp, oldest first. The last write at a timestamp corrects that
+    position; only the newest timestamp supplies the full aircraft state.
     """
 
     @abc.abstractmethod
     async def add_aircraft(self, aircraft: Aircraft) -> None:
-        """Append an observed position for an aircraft (ignored if no position)."""
+        """Insert or correct an observation (ignored if no position)."""
 
     async def add_many(self, aircraft: list[Aircraft]) -> None:
         for ac in aircraft:

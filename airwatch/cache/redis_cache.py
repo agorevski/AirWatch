@@ -40,36 +40,41 @@ class RedisTrackStore(TrackStore):
         return cls(redis.Redis.from_url(url, decode_responses=True), ttl_seconds)
 
     async def add_aircraft(self, aircraft: Aircraft) -> None:
-        """Append an observed aircraft position."""
+        """Insert or correct an observed aircraft position atomically."""
         if not aircraft.icao or not aircraft.has_position:
             return
 
-        now = utcnow()
-        cutoff = (now - timedelta(seconds=self.ttl_seconds)).timestamp()
         latest = Aircraft.from_dict(aircraft.to_dict())
         latest.timestamp = _utc(latest.timestamp)
         score = latest.timestamp.timestamp()
-        if score < cutoff:
+        ttl = timedelta(seconds=self.ttl_seconds)
+        if latest.timestamp < utcnow() - ttl:
             return
 
         icao = latest.icao
         track_key = self._track_key(icao)
         latest_key = self._latest_key(icao)
-        point = TrackPoint.from_aircraft(latest)
-        point.timestamp = _utc(point.timestamp)
+        point = json.dumps(TrackPoint.from_aircraft(latest).to_dict())
 
-        await self._client.zadd(track_key, {json.dumps(point.to_dict()): score})
-        current_score = await self._client.zscore(self.active_key, icao)
-        if current_score is None or score >= float(current_score):
-            await self._client.set(latest_key, json.dumps(latest.to_dict()))
-            await self._client.zadd(self.active_key, {icao: score})
+        async def update(pipe: Any) -> None:
+            newest = await pipe.zrange(track_key, -1, -1, withscores=True)
+            cutoff = (utcnow() - ttl).timestamp()
+            pipe.multi()
+            if score < cutoff:
+                return
+            pipe.zremrangebyscore(track_key, score, score)
+            pipe.zadd(track_key, {point: score})
+            if not newest or score >= newest[0][1]:
+                pipe.set(latest_key, json.dumps(latest.to_dict()))
+                pipe.zadd(self.active_key, {icao: score})
+            for key in (track_key, latest_key, self.active_key):
+                pipe.expire(key, self.ttl_seconds)
+            exclusive_cutoff = f"({cutoff}"
+            pipe.zremrangebyscore(track_key, "-inf", exclusive_cutoff)
+            pipe.zremrangebyscore(self.active_key, "-inf", exclusive_cutoff)
 
-        await self._client.expire(track_key, self.ttl_seconds)
-        await self._client.expire(latest_key, self.ttl_seconds)
-        await self._client.expire(self.active_key, self.ttl_seconds)
-        exclusive_cutoff = f"({cutoff}"
-        await self._client.zremrangebyscore(track_key, "-inf", exclusive_cutoff)
-        await self._client.zremrangebyscore(self.active_key, "-inf", exclusive_cutoff)
+        # WATCH only this track so unrelated aircraft don't force retries.
+        await self._client.transaction(update, track_key)
 
     async def get_track(self, icao: str, window_seconds: int | None = None) -> Track:
         """Return an ICAO track within the requested window."""
@@ -77,10 +82,14 @@ class RedisTrackStore(TrackStore):
         window = self.ttl_seconds if window_seconds is None else window_seconds
         if window > 0:
             window = min(window, self.ttl_seconds)
-        cutoff = (utcnow() - timedelta(seconds=window)).timestamp()
-        raw_points = await self._client.zrangebyscore(self._track_key(key), cutoff, "+inf")
+        now = utcnow()
+        cutoff = (now - timedelta(seconds=window)).timestamp()
+        async with self._client.pipeline(transaction=True) as pipe:
+            pipe.zrangebyscore(self._track_key(key), cutoff, "+inf")
+            pipe.get(self._latest_key(key))
+            raw_points, raw_latest = await pipe.execute()
         points = [TrackPoint.from_dict(json.loads(_text(p))) for p in raw_points]
-        latest = await self.get_latest(key)
+        latest = self._decode_latest(raw_latest, now)
         return Track(
             icao=key,
             points=points,
@@ -98,11 +107,14 @@ class RedisTrackStore(TrackStore):
     async def get_latest(self, icao: str) -> Aircraft | None:
         """Return the most recent full aircraft state."""
         raw = await self._client.get(self._latest_key(icao.strip().lower()))
+        return self._decode_latest(raw, utcnow())
+
+    def _decode_latest(self, raw: str | bytes | None, now: datetime) -> Aircraft | None:
         if raw is None:
             return None
         latest = Aircraft.from_dict(json.loads(_text(raw)))
         latest.timestamp = _utc(latest.timestamp)
-        cutoff = utcnow() - timedelta(seconds=self.ttl_seconds)
+        cutoff = now - timedelta(seconds=self.ttl_seconds)
         return latest if latest.timestamp >= cutoff else None
 
     async def prune(self) -> int:
@@ -116,8 +128,6 @@ class RedisTrackStore(TrackStore):
             removed += int(
                 await self._client.zremrangebyscore(track_key, "-inf", exclusive_cutoff)
             )
-            if int(await self._client.zcard(track_key)) == 0:
-                await self._client.delete(track_key)
         return removed
 
     async def close(self) -> None:

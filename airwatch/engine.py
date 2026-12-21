@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import deque
 from datetime import datetime
+from time import monotonic
 from typing import Any
 
 from .cache.base import TrackStore
@@ -25,6 +27,7 @@ from .detectors.base import DetectionContext, Detector
 from .geo import Geofence
 from .models import Aircraft, Detection, Track, utcnow
 from .notifications.base import Notifier
+from .recovery import WriteRecovery
 
 logger = logging.getLogger("airwatch.engine")
 
@@ -51,12 +54,20 @@ class DetectionEngine:
         self.detectors = detectors
         self.notifier = notifier
         self.repository = repository
+        self._writes = WriteRecovery(repository)
+        self.insights: Any | None = None
+        self.history: Any | None = None
+        self.poll_latency_ms: int | None = None
+        self.poll_results: deque[bool] = deque(maxlen=120)
+        self.last_poll: datetime | None = None
+        self.poll_failed = False
         self.enrichment = enrichment
         self.map_renderer = map_renderer
         self.geofences = list(geofences if geofences is not None else config.geofences)
         self._stop = asyncio.Event()
         #: rolling record of detections used for the daily digest
         self.recent_detections: list[Detection] = []
+        self._digest_start = 0
         #: every icao we have ever observed (for "new aircraft" digest metric)
         self._seen_icaos: set[str] = set()
         self._new_icaos_today: set[str] = set()
@@ -64,7 +75,18 @@ class DetectionEngine:
     # ----------------------------------------------------------------- ingest
     async def ingest(self) -> list[Aircraft]:
         """Fetch a snapshot from the provider and store positions."""
-        aircraft = await self.provider.get_aircraft()
+        started = monotonic()
+        try:
+            aircraft = await self.provider.get_aircraft()
+        except Exception:
+            self.poll_failed = True
+            self.poll_results.append(False)
+            raise
+        finally:
+            self.poll_latency_ms = round((monotonic() - started) * 1000)
+        self.poll_results.append(True)
+        self.last_poll = utcnow()
+        self.poll_failed = False
         positioned = [a for a in aircraft if a.has_position]
         if self.enrichment is not None:
             for ac in positioned:
@@ -77,11 +99,7 @@ class DetectionEngine:
             if ac.icao not in self._seen_icaos:
                 self._seen_icaos.add(ac.icao)
                 self._new_icaos_today.add(ac.icao)
-        if self.repository is not None and positioned:
-            try:
-                await self.repository.insert_tracks(positioned)
-            except Exception:
-                logger.warning("failed to persist tracks", exc_info=True)
+        await self._writes.insert_tracks(positioned)
         return positioned
 
     # --------------------------------------------------------------- detection
@@ -112,26 +130,29 @@ class DetectionEngine:
             track = await self.store.get_track(icao, window_seconds=window_seconds)
             if len(track) < 1:
                 continue
-            whitelisted = self._is_whitelisted(track)
-            for fence in self.geofences:
-                if not self._track_touches_geofence(track, fence):
-                    continue
-                for detector in self.detectors:
-                    ctx = DetectionContext(
-                        track=track,
-                        geofence=fence,
-                        options=self.config.detector_options.get(detector.name, {}),
-                        night_start_hour=night_start,
-                        night_end_hour=night_end,
-                        is_whitelisted=whitelisted,
-                    )
-                    try:
-                        for det in detector.run(ctx):
-                            results.append(det)
-                    except Exception:
-                        logger.warning(
-                            "detector %s failed on %s", detector.name, icao, exc_info=True
-                        )
+            results.extend(await asyncio.to_thread(self._evaluate, track, night_start, night_end))
+        return results
+
+    def _evaluate(self, track: Track, night_start: int, night_end: int) -> list[Detection]:
+        """Run CPU-bound detectors off the event loop serving the dashboard."""
+        results: list[Detection] = []
+        whitelisted = self._is_whitelisted(track)
+        for fence in self.geofences:
+            if not self._track_touches_geofence(track, fence):
+                continue
+            for detector in self.detectors:
+                ctx = DetectionContext(
+                    track=track,
+                    geofence=fence,
+                    options=self.config.detector_options.get(detector.name, {}),
+                    night_start_hour=night_start,
+                    night_end_hour=night_end,
+                    is_whitelisted=whitelisted,
+                )
+                try:
+                    results.extend(detector.run(ctx))
+                except Exception:
+                    logger.warning("detector %s failed on %s", detector.name, track.icao, exc_info=True)
         return results
 
     # ------------------------------------------------------------- notification
@@ -146,14 +167,10 @@ class DetectionEngine:
                     fence = next(
                         (f for f in self.geofences if f.name == det.geofence_name), None
                     )
-                    image = self.map_renderer(track, fence, det)
+                    image = await asyncio.to_thread(self.map_renderer, track, fence, det)
                 except Exception:
                     logger.debug("map render failed for %s", det.icao, exc_info=True)
-            if self.repository is not None:
-                try:
-                    await self.repository.insert_detection(det)
-                except Exception:
-                    logger.warning("failed to persist detection", exc_info=True)
+            await self._writes.insert_detection(det)
             try:
                 if await self.notifier.send_detection(det, image):
                     sent += 1
@@ -162,14 +179,30 @@ class DetectionEngine:
                 logger.warning("notifier failed for %s", det.icao, exc_info=True)
         # keep the digest buffer bounded
         if len(self.recent_detections) > 5000:
+            self._digest_start = max(0, self._digest_start - (len(self.recent_detections) - 5000))
             self.recent_detections = self.recent_detections[-5000:]
         return sent
 
+    async def _publish(self, aircraft: list[Aircraft], detections: list[Detection]) -> None:
+        sent = await self.dispatch(detections)
+        alerts = self.recent_detections[-sent:] if sent else []
+        if self.history is not None:
+            try:
+                await asyncio.to_thread(self.history.record, aircraft, alerts)
+            except Exception:
+                logger.warning("failed to archive flight history", exc_info=True)
+        if self.insights is not None:
+            try:
+                await asyncio.to_thread(self.insights.record, aircraft, alerts, self.geofences)
+            except Exception:
+                logger.warning("failed to record map insights", exc_info=True)
+
     async def process_once(self, window_seconds: int | None = None) -> list[Detection]:
-        """One full ingest -> detect -> dispatch cycle. Returns detections sent set."""
-        await self.ingest()
+        """Run one complete cycle synchronously for simulations and batch use."""
+        await self._writes.retry_pending()
+        aircraft = await self.ingest()
         detections = await self.detect(window_seconds=window_seconds)
-        await self.dispatch(detections)
+        await self._publish(aircraft, detections)
         return detections
 
     # --------------------------------------------------------------------- loop
@@ -178,6 +211,33 @@ class DetectionEngine:
 
     async def run_forever(self) -> None:
         """Run the engine loop until :meth:`stop` is called."""
+        # Keep ordered notifications off the polling path. Apply backpressure
+        # rather than discarding observations if the notifier falls behind.
+        queue: asyncio.Queue[tuple[list[Aircraft], list[Detection]] | None] = asyncio.Queue(4)
+        async with asyncio.TaskGroup() as group:
+            group.create_task(self._publisher(queue))
+            await self._poll(queue)
+            await queue.put(None)
+
+    async def _publisher(
+        self, queue: asyncio.Queue[tuple[list[Aircraft], list[Detection]] | None]
+    ) -> None:
+        from .notifications.digest import DigestScheduler
+
+        digest_sched = DigestScheduler(self.config.discord.digest_hour_utc)
+        last_digest: datetime | None = None
+        while (batch := await queue.get()) is not None:
+            try:
+                await self._publish(*batch)
+                if digest_sched.due(utcnow(), last_digest):
+                    await self._emit_digest()
+                    last_digest = utcnow()
+            except Exception:
+                logger.exception("publication failed; continuing")
+
+    async def _poll(
+        self, queue: asyncio.Queue[tuple[list[Aircraft], list[Detection]] | None]
+    ) -> None:
         interval = max(1, self.config.provider.poll_interval_seconds)
         logger.info(
             "engine starting: %d detectors, %d geofences, %ds interval",
@@ -185,31 +245,26 @@ class DetectionEngine:
             len(self.geofences),
             interval,
         )
-        from .notifications.digest import DigestScheduler
-
-        digest_sched = DigestScheduler(self.config.discord.digest_hour_utc)
-        last_digest: datetime | None = None
         while not self._stop.is_set():
-            cycle_start = utcnow()
+            cycle_start = monotonic()
             try:
-                dets = await self.process_once()
+                await self._writes.retry_pending()
+                aircraft = await self.ingest()
+                dets = await self.detect()
+                await queue.put((aircraft, dets))
                 if dets:
                     logger.info("cycle produced %d detection(s)", len(dets))
             except Exception:
                 logger.exception("engine cycle failed; continuing")
-            # prune cache + maybe emit digest
             try:
                 await self.store.prune()
             except Exception:
                 logger.debug("prune failed", exc_info=True)
-            if digest_sched.due(utcnow(), last_digest):
-                await self._emit_digest()
-                last_digest = utcnow()
-                self._new_icaos_today.clear()
-            # sleep the remainder of the interval, but stay responsive to stop()
-            elapsed = (utcnow() - cycle_start).total_seconds()
+            elapsed = monotonic() - cycle_start
+            cooldown = getattr(self.provider, "retry_after_seconds", 0.0)
+            delay = max(0.0, interval - elapsed, cooldown)
             try:
-                await asyncio.wait_for(self._stop.wait(), timeout=max(0, interval - elapsed))
+                await asyncio.wait_for(self._stop.wait(), timeout=delay)
             except TimeoutError:
                 pass
         logger.info("engine stopped")
@@ -218,15 +273,16 @@ class DetectionEngine:
         from .notifications.digest import build_daily_digest
 
         text = build_daily_digest(
-            self.recent_detections,
+            self.recent_detections[self._digest_start:],
             tracks_summary={"new_aircraft": sorted(self._new_icaos_today)},
         )
+        self._new_icaos_today.clear()
         try:
             await self.notifier.send_digest(text)
         except Exception:
             logger.warning("failed to send digest", exc_info=True)
-        # reset the rolling window for the next day
-        self.recent_detections = []
+        # Keep the replay markers available across the daily digest boundary.
+        self._digest_start = len(self.recent_detections)
 
     async def close(self) -> None:
         for closer in (self.provider, self.store, self.notifier, self.repository):

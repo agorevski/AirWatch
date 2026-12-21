@@ -33,6 +33,7 @@ class Aircraft:
     aircraft_type: str | None = None
     source: str = "unknown"
     timestamp: datetime = field(default_factory=utcnow)
+    ingested_at: datetime | None = None
 
     def __post_init__(self) -> None:
         # Normalize the ICAO hex identifier; it is the primary key everywhere.
@@ -58,10 +59,14 @@ class Aircraft:
             "aircraft_type": self.aircraft_type,
             "source": self.source,
             "timestamp": self.timestamp.isoformat(),
+            "ingested_at": self.ingested_at.isoformat() if self.ingested_at else None,
         }
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Aircraft:
+        received = d.get("ingested_at")
+        if isinstance(received, str):
+            received = datetime.fromisoformat(received)
         ts = d.get("timestamp")
         if isinstance(ts, str):
             ts = datetime.fromisoformat(ts)
@@ -80,6 +85,7 @@ class Aircraft:
             aircraft_type=d.get("aircraft_type"),
             source=d.get("source", "unknown"),
             timestamp=ts,
+            ingested_at=received,
         )
 
 

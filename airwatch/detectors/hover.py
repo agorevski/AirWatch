@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Sequence
+from datetime import timedelta
+from itertools import accumulate
 
 from ..geo import haversine_miles
 from ..models import Detection, TrackPoint, clamp_confidence
@@ -24,10 +27,19 @@ class HoverDetector(ConfiguredDetector):
         min_duration_minutes = float(self._opt(ctx, "min_duration_minutes", 20.0))
         gap_limit = self._opt(ctx, "max_observation_gap_seconds", None)
 
+        points = ctx.track.points
+        lookback = self._opt(ctx, "lookback_minutes", None)
+        if lookback is not None and points:
+            if float(lookback) <= min_duration_minutes:
+                raise ValueError("lookback_minutes must exceed min_duration_minutes")
+            cutoff = points[-1].timestamp - timedelta(minutes=float(lookback))
+            points = points[bisect_left(points, cutoff, key=lambda p: p.timestamp):]
         best: tuple[list[TrackPoint], float, float, float] | None = None
-        for temporal_segment in split_by_observation_gap(ctx.track.points, gap_limit):
+        for temporal_segment in split_by_observation_gap(points, gap_limit):
             for segment in self._low_speed_segments(temporal_segment, max_speed_kt):
-                candidate = self._best_tight_run(segment, radius_miles)
+                candidate = self._best_tight_run(
+                    segment, radius_miles, best[1] if best else min_duration_minutes
+                )
                 if candidate is None:
                     continue
                 run, duration, observed_radius, avg_speed = candidate
@@ -82,27 +94,48 @@ class HoverDetector(ConfiguredDetector):
 
     @staticmethod
     def _best_tight_run(
-        points: Sequence[TrackPoint], radius_miles: float
+        points: Sequence[TrackPoint], radius_miles: float, min_minutes: float = -1.0
     ) -> tuple[list[TrackPoint], float, float, float] | None:
-        if len(points) < 2:
+        if len(points) < 2 or (points[-1].timestamp - points[0].timestamp).total_seconds() / 60 <= min_minutes:
             return None
 
+        lat = list(accumulate((p.latitude for p in points), initial=0.0))
+        lon = list(accumulate((p.longitude for p in points), initial=0.0))
         best: tuple[list[TrackPoint], float, float, float] | None = None
-        for start in range(len(points) - 1):
-            for end in range(start + 1, len(points)):
-                window = list(points[start : end + 1])
-                centroid_lat = sum(p.latitude for p in window) / len(window)
-                centroid_lon = sum(p.longitude for p in window) / len(window)
-                radii = [
-                    haversine_miles(centroid_lat, centroid_lon, p.latitude, p.longitude)
-                    for p in window
-                ]
-                observed_radius = max(radii)
-                if observed_radius > radius_miles:
+        # Try longest windows first. A stationary track needs just one radius scan.
+        for start, first in enumerate(points):
+            if (points[-1].timestamp - first.timestamp).total_seconds() / 60 <= min_minutes:
+                break
+            end = len(points) - 1
+            while end > start:
+                duration = (points[end].timestamp - first.timestamp).total_seconds() / 60
+                if duration <= min_minutes:
+                    break
+                count = end - start + 1
+                centroid_lat = (lat[end + 1] - lat[start]) / count
+                centroid_lon = (lon[end + 1] - lon[start]) / count
+                last = points[end]
+                if haversine_miles(centroid_lat, centroid_lon, last.latitude, last.longitude) > radius_miles:
+                    end -= 1
                     continue
-                duration = (window[-1].timestamp - window[0].timestamp).total_seconds() / 60.0
-                speeds = [p.ground_speed_kt for p in window if p.ground_speed_kt is not None]
-                avg_speed = sum(speeds) / len(speeds)
-                if best is None or duration > best[1]:
-                    best = (window, duration, observed_radius, avg_speed)
+                observed_radius = 0.0
+                for index in range(start, end + 1):
+                    point = points[index]
+                    distance = haversine_miles(
+                        centroid_lat, centroid_lon, point.latitude, point.longitude
+                    )
+                    if distance > radius_miles:
+                        # No circle can contain two points more than a diameter apart.
+                        separation = haversine_miles(
+                            first.latitude, first.longitude, point.latitude, point.longitude
+                        )
+                        end = index - 1 if separation > 2 * radius_miles else end - 1
+                        break
+                    observed_radius = max(observed_radius, distance)
+                else:
+                    window = points[start : end + 1]
+                    speeds = [p.ground_speed_kt for p in window if p.ground_speed_kt is not None]
+                    best = (list(window), duration, observed_radius, sum(speeds) / len(speeds))
+                    min_minutes = duration
+                    break
         return best

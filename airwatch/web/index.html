@@ -1,203 +1,128 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#080F1C">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/assets/icon-192.png">
   <title>AirWatch Live Map</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
-  <style>
-    html, body { height: 100%; margin: 0; font-family: system-ui, -apple-system, sans-serif; }
-    #map { position: absolute; inset: 0; }
-    #panel {
-      position: absolute; z-index: 1000; top: 10px; right: 10px; width: 280px; max-height: 80vh;
-      overflow-y: auto; background: rgba(20, 22, 28, 0.92); color: #e8eaed; border-radius: 10px;
-      padding: 10px 12px; font-size: 13px; box-shadow: 0 2px 10px rgba(0,0,0,0.4);
-    }
-    #panel h1 { font-size: 15px; margin: 0 0 6px; display: flex; align-items: center; gap: 6px; }
-    #panel .meta { color: #9aa0a6; font-size: 11px; margin-bottom: 8px; }
-    #panel .stat { display: flex; justify-content: space-between; margin: 2px 0; }
-    #panel h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: #9aa0a6;
-      margin: 12px 0 4px; }
-    .det { border-left: 3px solid #f5a623; padding: 4px 6px; margin: 4px 0; background: rgba(255,255,255,0.04);
-      border-radius: 4px; }
-    .det .t { font-weight: 600; }
-    .det .s { color: #b9bcc2; font-size: 11px; }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: #9aa0a6; display: inline-block; }
-    .dot.healthy { background: #34a853; }
-    .dot.stale { background: #ea4335; }
-    .plane { font-size: 18px; line-height: 18px; text-shadow: 0 0 3px #000; transform-origin: 50% 50%; }
-    @media (max-width: 600px) { #panel { width: 46vw; font-size: 12px; } }
-  </style>
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <link rel="stylesheet" href="/assets/dashboard.css">
+  <link rel="stylesheet" href="/assets/replay.css">
+  <link rel="stylesheet" href="/assets/insights.css">
+  <link rel="stylesheet" href="/assets/sky.css">
+  <link rel="stylesheet" href="/assets/weather.css">
+  <link rel="stylesheet" href="/assets/radar.css">
 </head>
 <body>
-  <div id="map"></div>
-  <div id="panel">
-    <h1><span id="health" class="dot"></span> AirWatch</h1>
-    <div class="meta" id="updated">connecting…</div>
-    <div class="stat"><span>Aircraft tracked</span><strong id="ac-count">0</strong></div>
-    <div class="stat"><span>Geofences</span><strong id="gf-count">0</strong></div>
-    <h2>Recent detections</h2>
-    <div id="dets"><div class="meta">none yet</div></div>
-  </div>
-
+  <header>
+    <h1>
+      <svg viewBox="0 0 40 40" width="36" height="36" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="20" cy="20" r="18" opacity=".45"/>
+        <path d="M32 20a12 12 0 1 1-12-12M20 20 33 7"/>
+        <circle cx="20" cy="20" r="3" fill="currentColor"/>
+        <circle cx="29" cy="11" r="2" fill="currentColor"/>
+      </svg>AirWatch
+    </h1>
+    <span id="mode" hidden></span>
+    <div id="status">
+      <strong id="health" role="status">Connecting</strong>
+      <span id="updated"></span>
+    </div>
+    <button id="toggle" aria-controls="panel" aria-expanded="true" title="Toggle dashboard (B)">
+      <svg width="20" height="20" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="1.6" aria-hidden="true">
+        <rect x="2" y="3" width="16" height="14" rx="2"/><path d="M12 3v14"/>
+      </svg>
+      <span class="sr-only">Toggle dashboard</span>
+    </button>
+  </header>
+  <main>
+    <div id="map" aria-label="Aircraft map"></div>
+    <button id="fit" title="Fit monitored area (F)" aria-label="Fit monitored area">
+      <svg viewBox="0 0 24 24" width="22" height="22" stroke="currentColor" stroke-width="2" fill="none" aria-hidden="true">
+        <circle cx="12" cy="12" r="7"/><path d="M12 1v6m0 10v6M1 12h6m10 0h6"/>
+      </svg>
+    </button>
+    <section id="replay" aria-label="Flight replay" hidden></section>
+  </main>
+  <aside id="panel" aria-label="Dashboard">
+    <nav aria-label="Dashboard sections">
+      <button aria-controls="alerts" aria-pressed="true">Detections <span id="det-count">0</span></button>
+      <button aria-controls="traffic" aria-pressed="false">Traffic <span id="ac-count">0</span></button>
+      <button id="insights-tab" aria-controls="insights" aria-pressed="false">Insights</button>
+      <button id="sky-tab" aria-controls="sky" aria-pressed="false">My Sky</button>
+      <button id="weather-tab" aria-controls="weather" aria-pressed="false">Weather</button>
+      <button aria-controls="settings" aria-pressed="false">Settings</button>
+    </nav>
+    <section id="alerts">
+      <details id="guide" hidden open>
+        <summary>Explore the simulation</summary>
+        <p>These are simulated flights, not live traffic. Select a plane in Traffic to see its path.
+          In the synthetic scenario, watch ORBIT1 circle and RACE22 turn back. Detections appear as
+          track history builds. Replay one to inspect what happened.</p>
+      </details>
+      <div id="dets">Waiting for the first update…</div>
+    </section>
+    <section id="traffic" hidden>
+      <label for="search">Find aircraft</label>
+      <input type="search" id="search" placeholder="Callsign, ICAO, registration or type">
+      <div class="row">
+        <label>Geofence<select id="fence"><option value="">All areas</option></select></label>
+        <label>Aircraft<select id="kind">
+          <option value="">All types</option><option>Jet</option><option>Helicopter</option>
+          <option>Propeller</option><option>Other</option>
+        </select></label>
+      </div>
+      <div class="row">
+        <label>Altitude<select id="altitude">
+          <option value="">All altitudes</option><option value="low">Below 5,000 ft</option>
+          <option value="mid">5,000–19,999 ft</option><option value="high">20,000+ ft</option>
+        </select></label>
+        <label>Speed<select id="speed">
+          <option value="">All speeds</option><option value="slow">Below 100 kt</option>
+          <option value="cruise">100–249 kt</option><option value="fast">250+ kt</option>
+        </select></label>
+      </div>
+      <div class="row">
+        <span id="results" role="status"></span>
+        <button id="reset">Clear filters</button>
+      </div>
+      <div id="flights"></div>
+    </section>
+    <section id="insights" hidden></section>
+    <section id="sky" hidden></section>
+    <section id="weather" hidden></section>
+    <section id="settings" hidden>
+      <h2>Display</h2>
+      <label>Theme<select id="theme"><option value="auto">System</option>
+        <option value="light">Light</option><option value="dark">Dark</option></select></label>
+      <label><input type="checkbox" id="labels"> Always show aircraft labels</label>
+      <label><input type="checkbox" id="estimate" checked> Estimate movement between reports</label>
+      <p>Dashed rings mark estimates based on ground track and speed, up to 10 seconds from the last fix. History and alerts use reports only.</p>
+      <label><input type="checkbox" id="sounds"> Chime for new detections</label>
+      <p id="sound-status" role="status"></p>
+      <p id="storage" role="status">Preferences and feedback stay in this browser.</p>
+      <h2>Feed</h2>
+      <p id="feed"></p>
+      <h2>Keyboard shortcuts</h2>
+      <p><kbd>/</kbd> Find aircraft · <kbd>F</kbd> Fit area · <kbd>B</kbd> Toggle panel<br>
+        <kbd>1–6</kbd> Switch sections · <kbd>Esc</kbd> Close popup or panel</p>
+      <p><label><input type="checkbox" id="shortcuts" checked> Enable shortcuts</label></p>
+    </section>
+  </aside>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
           integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-  <script>
-    const map = L.map('map', { zoomControl: true }).setView([47.6, -122.3], 10);
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 18, attribution: '&copy; OpenStreetMap'
-    }).addTo(map);
-
-    const geofenceLayer = L.layerGroup().addTo(map);
-    const aircraftLayer = L.layerGroup().addTo(map);
-    const REQUEST_TIMEOUT_MS = 10000;
-    let fittedOnce = false;
-    let refreshMs = 5000;
-    let lastSuccessfulUpdate = null;
-
-    class InvalidResponseError extends Error {}
-    class HttpResponseError extends Error {
-      constructor(status) {
-        super(`HTTP ${status}`);
-        this.status = status;
-      }
-    }
-
-    function planeIcon(heading) {
-      const rot = (heading == null ? 0 : heading);
-      return L.divIcon({
-        className: '',
-        html: `<div class="plane" style="transform: rotate(${rot}deg)">\u2708\uFE0F</div>`,
-        iconSize: [18, 18], iconAnchor: [9, 9]
-      });
-    }
-
-    function fmt(v, suffix) { return (v == null ? '—' : v + (suffix || '')); }
-
-    function drawGeofences(geofences) {
-      geofenceLayer.clearLayers();
-      const bounds = [];
-      for (const gf of geofences) {
-        if (gf.kind === 'radius' && gf.center) {
-          const c = [gf.center.lat, gf.center.lon];
-          const circle = L.circle(c, {
-            radius: (gf.radius_miles || 0) * 1609.34,
-            color: '#4285f4', weight: 2, fillColor: '#4285f4', fillOpacity: 0.06
-          }).addTo(geofenceLayer);
-          circle.bindTooltip(gf.name, { permanent: false });
-          bounds.push(circle.getBounds());
-        } else if (gf.polygon && gf.polygon.length >= 3) {
-          const poly = L.polygon(gf.polygon, {
-            color: '#4285f4', weight: 2, fillColor: '#4285f4', fillOpacity: 0.06
-          }).addTo(geofenceLayer);
-          poly.bindTooltip(gf.name, { permanent: false });
-          bounds.push(poly.getBounds());
-        }
-      }
-      if (!fittedOnce && bounds.length) {
-        let b = bounds[0];
-        for (let i = 1; i < bounds.length; i++) b = b.extend(bounds[i]);
-        map.fitBounds(b.pad(0.3));
-        fittedOnce = true;
-      }
-    }
-
-    function drawAircraft(aircraft) {
-      aircraftLayer.clearLayers();
-      for (const ac of aircraft) {
-        const m = L.marker([ac.lat, ac.lon], { icon: planeIcon(ac.heading) }).addTo(aircraftLayer);
-        const label = (ac.callsign || ac.icao || '').trim();
-        const inside = (ac.geofences && ac.geofences.length) ? ` \u2022 in ${ac.geofences.join(', ')}` : '';
-        m.bindPopup(
-          `<b>${label}</b>${inside}<br/>` +
-          `ICAO: ${ac.icao}<br/>` +
-          `Reg: ${fmt(ac.registration)} \u2022 Type: ${fmt(ac.aircraft_type)}<br/>` +
-          `Alt: ${fmt(ac.altitude_ft, ' ft')} \u2022 Spd: ${fmt(ac.ground_speed_kt, ' kt')}<br/>` +
-          `Hdg: ${fmt(ac.heading, '\u00b0')}`
-        );
-        if (label) m.bindTooltip(label, { permanent: false, direction: 'top' });
-      }
-    }
-
-    function drawDetections(dets) {
-      const el = document.getElementById('dets');
-      if (!dets || !dets.length) { el.innerHTML = '<div class="meta">none yet</div>'; return; }
-      el.innerHTML = dets.slice(0, 25).map(d =>
-        `<div class="det"><div class="t">${d.type} \u2014 ${d.confidence}%</div>` +
-        `<div class="s">${(d.callsign || d.icao)} @ ${d.geofence || '—'}</div></div>`
-      ).join('');
-    }
-
-    function validateState(data) {
-      if (!data || typeof data !== 'object' ||
-          !Array.isArray(data.geofences) ||
-          !Array.isArray(data.aircraft) ||
-          !Array.isArray(data.detections) ||
-          typeof data.refresh_seconds !== 'number' ||
-          !Number.isFinite(data.refresh_seconds) ||
-          !Number.isInteger(data.refresh_seconds) ||
-          data.refresh_seconds <= 0 ||
-          typeof data.now !== 'string' ||
-          Number.isNaN(Date.parse(data.now))) {
-        throw new InvalidResponseError();
-      }
-      return data;
-    }
-
-    function failureText(error) {
-      let status = 'disconnected';
-      if (error instanceof InvalidResponseError) {
-        status = 'invalid response';
-      } else if (error && error.name === 'AbortError') {
-        status = 'disconnected (request timed out)';
-      } else if (error instanceof HttpResponseError) {
-        status = `disconnected (HTTP ${error.status})`;
-      }
-      const last = lastSuccessfulUpdate
-        ? `; last update ${lastSuccessfulUpdate.toLocaleTimeString()}`
-        : '';
-      return `${status}${last} — retrying…`;
-    }
-
-    async function tick() {
-      const health = document.getElementById('health');
-      const controller = new AbortController();
-      const requestTimeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-      try {
-        const res = await fetch('/api/state', {
-          cache: 'no-store',
-          signal: controller.signal
-        });
-        if (!res.ok) throw new HttpResponseError(res.status);
-        let decoded;
-        try {
-          decoded = await res.json();
-        } catch {
-          throw new InvalidResponseError();
-        }
-        const data = validateState(decoded);
-        refreshMs = Math.max(1000, data.refresh_seconds * 1000);
-        drawGeofences(data.geofences);
-        drawAircraft(data.aircraft);
-        drawDetections(data.detections);
-        document.getElementById('ac-count').textContent = data.aircraft.length;
-        document.getElementById('gf-count').textContent = data.geofences.length;
-        lastSuccessfulUpdate = new Date(data.now);
-        document.getElementById('updated').textContent =
-          'updated ' + lastSuccessfulUpdate.toLocaleTimeString();
-        health.classList.remove('stale');
-        health.classList.add('healthy');
-      } catch (e) {
-        health.classList.remove('healthy');
-        health.classList.add('stale');
-        document.getElementById('updated').textContent = failureText(e);
-      } finally {
-        clearTimeout(requestTimeout);
-        setTimeout(tick, refreshMs);
-      }
-    }
-    tick();
-  </script>
+  <script src="/assets/replay.js"></script>
+  <script src="/assets/insights.js"></script>
+  <script src="/assets/sky.js"></script>
+  <script src="/assets/weather.js"></script>
+  <script src="/assets/radar.js"></script>
+  <script src="/assets/feed.js"></script>
+  <script src="/assets/trajectory.js"></script>
+  <script src="/assets/dashboard.js"></script>
+  <script src="/assets/mobile.js"></script>
 </body>
 </html>

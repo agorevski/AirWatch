@@ -1,0 +1,21 @@
+#sky { font-variant-numeric: tabular-nums; }
+#sky .row { flex-wrap: wrap; padding-block: 3px; }
+#sky .row h2 { margin: 0; }
+#sky .row span, #sky p, #sky small, #sky figcaption { color: var(--muted); font-size: 13px; }
+#sky .row strong { margin-left: auto; text-align: right; }
+#sky .sky-actions, #sky form { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 10px; }
+#sky .sky-actions button, #sky form input { flex: 1 1 auto; margin: 0; width: auto; min-width: 0; }
+#sky :is(#sky-saved, #sky-collection, #sky-details, details) > button {
+  display: block; width: 100%; text-align: left; margin: 5px 0;
+}
+#sky small { display: block; font-weight: 400; }
+#sky #sky-saved small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#sky summary { padding: 10px 0; border-bottom: 1px solid var(--line); }
+#sky-live { margin-bottom: 10px; background: var(--panel); padding: 12px; border-radius: 10px; }
+#sky textarea {
+  display: block; width: 100%; resize: vertical; padding: 8px;
+  background: var(--panel); color: var(--text); font: inherit; font-size: 16px;
+  border: 1px solid var(--line); border-radius: 8px;
+}
+#sky figure { margin: 10px 0; }
+#sky img { display: block; max-height: 220px; width: 100%; object-fit: contain; border-radius: 8px; }

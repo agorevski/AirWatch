@@ -136,10 +136,48 @@ Set `discord.enabled: true`, provide `DISCORD_BOT_TOKEN` and `DISCORD_CHANNEL_ID
 
 ## Map UI
 
-`airwatch run` also serves an interactive live map (Leaflet) showing aircraft and geofences
-in real time, auto-refreshing from a `/api/state` endpoint. It needs no database — it reads
-the live in-process track store. The map status indicator reports whether browser snapshot
-delivery is succeeding; it does not indicate whether the upstream aircraft feed has advanced.
+The dashboard uses a shared `/api/stream` event stream with `/api/state` polling
+as a fallback. No external database is required. The header separates simulation from live mode, last
+successful provider poll from browser connection errors, and flags late or failed polls.
+Individual positions show their observation age. A successful poll can return no aircraft.
+
+- **Map views** include satellite imagery (Esri), a heatmap and a radar-style plot.
+  The optional sweep is decorative; positions come from the feed, not a radar sensor.
+- **Traffic** filters by area, aircraft type, altitude and speed. Select a flight for
+  its altitude-colored trail, charts and replay. Choose a UTC end time and up to 24 hours
+  per request. The track endpoint combines current points, [local history](runbooks/history.md)
+  (31 full UTC days plus today) and PostgreSQL when enabled.
+- **My Sky** collects aircraft records from that local archive. Open Profile for
+  bearing, speed, follow mode and previous visits. Favorites and notes stay in the
+  browser. Optional `enrichment.sky_catalog` points to a local JSON file keyed by
+  lowercase ICAO. Example: `{"abc123":{"model":"Example","photo":"example.jpg","credit":"Owner","license":"CC BY 4.0"}}`.
+  Optional text fields include `manufacturer`, `year`, `operator`, `country` and `registration`.
+  Put licensed images next to the catalog and restart. No external photo lookup is required.
+- **Weather** requests reporting stations from NOAA Aviation Weather using a rounded
+  search area and radar frames from RainViewer. Replay can only show precipitation
+  within the provider's available time range. Not for flight planning or navigation.
+- **Detections** provides event locations and replay. Feedback and display preferences
+  are local to this browser. Use Settings to enable the alert chime.
+- **Insights** starts collecting when the map is enabled. Local SQLite summaries cover
+  28 UTC days under `$XDG_STATE_HOME/airwatch` (default `~/.local/state/airwatch`),
+  separated by simulation/live mode. Use different state directories for independent
+  deployments. These summaries are not backfilled from PostgreSQL. Historical comparisons
+  need observed hours; a gap of 30 minutes starts a new visit.
+
+Settings shows poll duration and success rate over the latest 120 attempts. Live sources
+reject positions older than 60 seconds by default when position age is known. A missing
+age means the timestamp is receipt time. See `config.example.yaml` for optional independent
+failover and backoff. A valid empty feed is not a failure.
+
+For near-live tracking on the [adsb.fi public area endpoint](https://github.com/adsbfi/opendata),
+set `provider.poll_interval_seconds: 5` and `map.refresh_seconds: 1`. Use only where
+the source permits that polling rate. The browser advances dashed markers along the
+reported ground track at constant speed for at most 10 seconds from the fix.
+Turns and speed changes can cause errors. Disable estimation in Settings to see
+only reported positions. Predictions never enter alerts, analytics or replay.
+
+Failed PostgreSQL writes are retried up to three times on subsequent cycles, with a
+10,000-row in-memory limit. Pending retries do not survive a restart.
 
 ```yaml
 map:
@@ -157,7 +195,16 @@ tailnet address on unsupported platforms. Monitoring and the REST API continue. 
 `--no-webmap` to disable the map. Leaflet and map tiles load from public CDNs, so the
 viewing device needs internet access.
 
+For PWA installation and the offline screen, use a trusted **HTTPS** origin (for
+example, a tailnet-only HTTPS reverse proxy) or localhost. Plain HTTP on a tailnet
+IP works as a dashboard but is not a secure browser context. The service worker
+does not cache aircraft data. See the [map operations runbook](runbooks/map-ops.md)
+for versioned releases, validated configuration, backups and rollback.
+
 ## Tests
+
+For the mobile interaction test, install `pip install -e '.[dev,browser]'` and
+`python -m playwright install chromium --only-shell`. It loads Leaflet from the CDN.
 
 Create and activate a Python 3.13 virtual environment. On POSIX shells:
 

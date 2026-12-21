@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlparse
 
@@ -12,6 +13,7 @@ from ..models import Aircraft, utcnow
 from .base import AircraftProvider, ProviderPayloadError
 
 DEFAULT_BASE_URL = "https://adsbexchange-com1.p.rapidapi.com/v2"
+DEFAULT_MAX_POSITION_AGE_SECONDS = 60
 
 
 def _clean_str(value: Any) -> str | None:
@@ -22,11 +24,11 @@ def _clean_str(value: Any) -> str | None:
 
 
 def _to_float(value: Any) -> float | None:
-    if value is None or value == "":
+    if value is None or value == "" or isinstance(value, bool):
         return None
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return number if math.isfinite(number) else None
 
@@ -36,11 +38,15 @@ def _to_int(value: Any) -> int | None:
         return None
     if isinstance(value, str) and value.strip().lower() == "ground":
         return 0
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return int(round(number)) if math.isfinite(number) else None
+    number = _to_float(value)
+    return round(number) if number is not None else None
+
+
+def position_age_limit(options: dict[str, Any]) -> float:
+    limit = _to_float(options.get("max_position_age_seconds", DEFAULT_MAX_POSITION_AGE_SECONDS))
+    if limit is None or limit < 0:
+        raise ValueError("max_position_age_seconds must be finite and non-negative")
+    return limit
 
 
 def _payload_aircraft(payload: Any) -> list[Any]:
@@ -63,7 +69,15 @@ def _payload_aircraft(payload: Any) -> list[Any]:
     raise ProviderPayloadError("expected an object containing 'ac' or 'aircraft' array")
 
 
-def _parse_aircraft(raw: Any, *, source: str, require_position: bool) -> Aircraft | None:
+def _parse_aircraft(
+    raw: Any,
+    *,
+    source: str,
+    require_position: bool,
+    received: datetime,
+    snapshot: datetime,
+    max_position_age_seconds: float,
+) -> Aircraft | None:
     if not isinstance(raw, dict):
         return None
     icao = _clean_str(raw.get("hex") or raw.get("icao"))
@@ -74,6 +88,21 @@ def _parse_aircraft(raw: Any, *, source: str, require_position: bool) -> Aircraf
     lon = _to_float(raw.get("lon", raw.get("longitude")))
     if require_position and (lat is None or lon is None):
         return None
+    if (lat is not None and abs(lat) > 90) or (lon is not None and abs(lon) > 180):
+        return None
+
+    observed = received
+    age = raw.get("seen_pos")
+    if age is not None:
+        seconds = _to_float(age)
+        if seconds is None or seconds < 0 or seconds > max_position_age_seconds:
+            return None
+        try:
+            observed = snapshot - timedelta(seconds=seconds)
+        except OverflowError:
+            return None
+        if (received - observed).total_seconds() > max_position_age_seconds:
+            return None
 
     return Aircraft(
         icao=icao,
@@ -87,18 +116,43 @@ def _parse_aircraft(raw: Any, *, source: str, require_position: bool) -> Aircraf
         vertical_rate=_to_int(raw.get("baro_rate", raw.get("vertical_rate"))),
         aircraft_type=_clean_str(raw.get("t") or raw.get("aircraft_type")),
         source=source,
-        timestamp=utcnow(),
+        timestamp=observed,
+        ingested_at=received if age is not None else None,
     )
 
 
-def parse_adsb_aircraft(payload: Any, *, source: str, require_position: bool = True) -> list[Aircraft]:
+def parse_adsb_aircraft(
+    payload: Any,
+    *,
+    source: str,
+    require_position: bool = True,
+    max_position_age_seconds: float = DEFAULT_MAX_POSITION_AGE_SECONDS,
+) -> list[Aircraft]:
     """Parse a valid ADS-B envelope, skipping invalid individual aircraft rows."""
-    return [
-        aircraft
-        for raw in _payload_aircraft(payload)
-        if (aircraft := _parse_aircraft(raw, source=source, require_position=require_position))
-        is not None
-    ]
+    received = utcnow()
+    snapshot = received
+    now = _to_float(payload.get("now")) if isinstance(payload, dict) else None
+    if now is not None and now > 0:
+        # ADSBExchange uses Unix milliseconds; dump1090 uses Unix seconds.
+        try:
+            snapshot = min(
+                received, datetime.fromtimestamp(now / 1000 if now >= 1e12 else now, UTC)
+            )
+        except (ValueError, OverflowError, OSError):
+            pass
+    result = []
+    for raw in _payload_aircraft(payload):
+        aircraft = _parse_aircraft(
+            raw,
+            source=source,
+            require_position=require_position,
+            received=received,
+            snapshot=snapshot,
+            max_position_age_seconds=max_position_age_seconds,
+        )
+        if aircraft is not None:
+            result.append(aircraft)
+    return result
 
 
 class AdsbExchangeProvider(AircraftProvider):
@@ -114,6 +168,7 @@ class AdsbExchangeProvider(AircraftProvider):
         self.lon = _to_float(options.get("lon"))
         self.radius_nm = _to_float(options.get("radius_nm"))
         self.timeout_seconds = float(options.get("timeout_seconds", 15))
+        self.max_position_age_seconds = position_age_limit(options)
         # Only advertise encodings aiohttp can reliably decode. Some public ADS-B
         # hosts return Content-Encoding: br when brotli is offered, which fails on
         # environments whose brotli binding has an incompatible decompress() signature.
@@ -137,7 +192,9 @@ class AdsbExchangeProvider(AircraftProvider):
         async with session.get(self._url(), headers=self.headers) as response:
             response.raise_for_status()
             payload = await response.json(content_type=None)
-        return parse_adsb_aircraft(payload, source=self.name, require_position=True)
+        return parse_adsb_aircraft(
+            payload, source=self.name, max_position_age_seconds=self.max_position_age_seconds
+        )
 
     async def close(self) -> None:
         if self._session and not self._session.closed:

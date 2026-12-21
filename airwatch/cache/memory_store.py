@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from datetime import UTC, datetime, timedelta
 
 from ..models import Aircraft, Track, TrackPoint, utcnow
@@ -23,7 +24,7 @@ class InMemoryTrackStore(TrackStore):
         self._latest: dict[str, Aircraft] = {}
 
     async def add_aircraft(self, aircraft: Aircraft) -> None:
-        """Append an observed aircraft position."""
+        """Insert or correct an observed aircraft position."""
         if not aircraft.icao or not aircraft.has_position:
             return
 
@@ -36,17 +37,15 @@ class InMemoryTrackStore(TrackStore):
 
         icao = latest.icao
         point = TrackPoint.from_aircraft(latest)
-        point.timestamp = _utc(point.timestamp)
-
         points = self._points.setdefault(icao, [])
-        points.append(point)
-        points.sort(key=lambda p: p.timestamp)
+        index = bisect_left(points, point.timestamp, key=lambda p: p.timestamp)
+        if index < len(points) and points[index].timestamp == point.timestamp:
+            points[index] = point
+        else:
+            points.insert(index, point)
+        if point is points[-1]:
+            self._latest[icao] = latest
         self._prune_icao(icao, now=now)
-
-        if self._points.get(icao):
-            current = self._latest.get(icao)
-            if current is None or latest.timestamp >= _utc(current.timestamp):
-                self._latest[icao] = latest
 
     async def get_track(self, icao: str, window_seconds: int | None = None) -> Track:
         """Return an ICAO track within the requested window."""
@@ -56,7 +55,8 @@ class InMemoryTrackStore(TrackStore):
         if window > 0:
             window = min(window, self.ttl_seconds)
         cutoff = utcnow() - timedelta(seconds=window)
-        points = [p for p in self._points.get(key, []) if _utc(p.timestamp) >= cutoff]
+        stored = self._points.get(key, [])
+        points = stored[bisect_left(stored, cutoff, key=lambda p: p.timestamp):]
         latest = self._latest.get(key)
         return Track(
             icao=key,
@@ -99,10 +99,11 @@ class InMemoryTrackStore(TrackStore):
             return 0
 
         cutoff = (now or utcnow()) - timedelta(seconds=self.ttl_seconds)
-        kept = [p for p in points if _utc(p.timestamp) >= cutoff]
-        removed = len(points) - len(kept)
-        if kept:
-            self._points[icao] = kept
+        if points[0].timestamp >= cutoff:
+            return 0
+        removed = bisect_left(points, cutoff, key=lambda p: p.timestamp)
+        if removed < len(points):
+            del points[:removed]
         else:
             self._points.pop(icao, None)
             self._latest.pop(icao, None)

@@ -58,7 +58,12 @@ All detectors return `Detection` objects with confidence clamped to 0-100. If th
 | `max_speed_kt` | `25.0` |
 | `radius_miles` | `0.5` |
 | `min_duration_minutes` | `20.0` |
+| `lookback_minutes` | `None` (full track) |
 | `max_observation_gap_seconds` | `None` |
+
+For five-second feeds, set `lookback_minutes: 25` to bound the hover search to
+the last 25 minutes of observations. This caps reported hover duration, not
+retained history. It must exceed `min_duration_minutes`.
 
 When set to a finite positive number, `max_observation_gap_seconds` splits
 candidate runs at larger sampling gaps. The bound prevents an unobserved gap

@@ -24,6 +24,8 @@ config.yaml
 # Generated artifacts
 snapshots/
 *.png
+!airwatch/web/icon-192.png
+!airwatch/web/icon-512.png
 data/*.csv
 
 # OS / editor

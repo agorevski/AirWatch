@@ -1,20 +1,19 @@
-"""A minimal interactive live-map web app for AirWatch.
-
-Serves a single Leaflet page plus a JSON state endpoint that reflects the live
-in-process track store and recent detections. No database required.
-"""
+"""AirWatch dashboard, live snapshots and browser assets."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, HTMLResponse
 
 from airwatch import __version__
 from airwatch.config import AirWatchConfig
 from airwatch.models import utcnow
+from airwatch.web.insights import register_insights
+from airwatch.web.tracks import register_tracks
 
 if TYPE_CHECKING:
     from airwatch.engine import DetectionEngine
@@ -48,6 +47,10 @@ async def _collect_state(engine: DetectionEngine, config: AirWatchConfig) -> dic
         aircraft.append(
             {
                 "icao": ac.icao,
+                "timestamp": ac.timestamp.isoformat(),
+                "ingested_at": ac.ingested_at.isoformat() if ac.ingested_at else None,
+                "source": ac.source,
+                "vertical_rate": ac.vertical_rate,
                 "callsign": ac.callsign,
                 "registration": ac.registration,
                 "lat": ac.latitude,
@@ -78,8 +81,33 @@ async def _collect_state(engine: DetectionEngine, config: AirWatchConfig) -> dic
         )
     detections.reverse()  # newest first
 
+    now = utcnow()
+    if engine.poll_failed:
+        status = "error"
+    elif engine.last_poll is None:
+        status = "waiting"
+    elif (now - engine.last_poll).total_seconds() > max(
+        15, 2 * config.provider.poll_interval_seconds
+    ):
+        status = "stale"
+    else:
+        status = "live"
     return {
-        "now": utcnow().isoformat(),
+        "now": now.isoformat(),
+        "mode": "simulation" if config.provider.type == "mock" else "live",
+        "feed_status": status,
+        "poll_seconds": config.provider.poll_interval_seconds,
+        "adsb_fi": urlsplit(str(config.provider.options.get("base_url", ""))).hostname
+        == "opendata.adsb.fi",
+        "active_source": getattr(engine.provider, "active_source", None) or config.provider.type,
+        "poll_latency_ms": engine.poll_latency_ms,
+        "availability_pct": (
+            round(100 * sum(engine.poll_results) / len(engine.poll_results), 1)
+            if engine.poll_results
+            else None
+        ),
+        "history_enabled": engine.history is not None,
+        "last_poll": engine.last_poll.isoformat() if engine.last_poll else None,
         "refresh_seconds": config.map.refresh_seconds,
         "geofences": [_geofence_to_dict(f) for f in fences],
         "aircraft": aircraft,
@@ -89,9 +117,55 @@ async def _collect_state(engine: DetectionEngine, config: AirWatchConfig) -> dic
 
 def create_map_app(engine: DetectionEngine, config: AirWatchConfig) -> FastAPI:
     """Create the FastAPI app serving the interactive map and its state endpoint."""
+    from .sky import register_sky
+    from .stream import register_stream
+    from .weather import register_weather
+
     app = FastAPI(title="AirWatch Map", version=__version__)
     app.state.engine = engine
     app.state.config = config
+    register_tracks(app, engine)
+    register_insights(app, engine)
+    register_sky(app, engine)
+    register_weather(app, engine)
+    register_stream(app, engine, config, _collect_state)
+
+    @app.get("/manifest.webmanifest")
+    async def manifest() -> FileResponse:
+        return FileResponse(
+            Path(__file__).with_name("manifest.webmanifest"), media_type="application/manifest+json"
+        )
+
+    @app.get("/sw.js")
+    async def service_worker() -> FileResponse:
+        return FileResponse(
+            Path(__file__).with_name("sw.js"), headers={"Cache-Control": "no-cache"}
+        )
+
+    @app.get("/assets/{name}")
+    async def asset(name: str) -> FileResponse:
+        if name not in {
+            "dashboard.css",
+            "dashboard.js",
+            "insights.js",
+            "insights.css",
+            "replay.js",
+            "replay.css",
+            "feed.js",
+            "trajectory.js",
+            "weather.js",
+            "weather.css",
+            "sky.js",
+            "sky.css",
+            "radar.js",
+            "radar.css",
+            "mobile.js",
+            "icon.svg",
+            "icon-192.png",
+            "icon-512.png",
+        }:
+            raise HTTPException(404)
+        return FileResponse(Path(__file__).with_name(name))
 
     @app.get("/", response_class=HTMLResponse)
     async def index() -> str:

@@ -44,9 +44,13 @@ CREATE TABLE IF NOT EXISTS detections (
     created_at timestamptz DEFAULT now()
 );
 
+-- Leave existing rows unkeyed: historical duplicates must not prevent upgrades.
+ALTER TABLE detections ADD COLUMN IF NOT EXISTS write_key bytea;
+CREATE UNIQUE INDEX IF NOT EXISTS detections_write_key_idx ON detections (write_key);
 CREATE INDEX IF NOT EXISTS detections_detection_type_idx ON detections (detection_type);
 CREATE INDEX IF NOT EXISTS detections_aircraft_icao_idx ON detections (aircraft_icao);
 CREATE INDEX IF NOT EXISTS detections_last_seen_idx ON detections (last_seen);
+CREATE INDEX IF NOT EXISTS detections_icao_last_seen_idx ON detections (aircraft_icao, last_seen DESC);
 
 DO $$
 BEGIN
@@ -103,6 +107,10 @@ $$;
 DO $$
 BEGIN
     IF to_regclass('aircraft_tracks') IS NOT NULL THEN
+        -- Timescale requires the partition column in every unique index.
+        ALTER TABLE aircraft_tracks ADD COLUMN IF NOT EXISTS write_key bytea;
+        CREATE UNIQUE INDEX IF NOT EXISTS aircraft_tracks_write_key_idx
+            ON aircraft_tracks (write_key, "timestamp");
         EXECUTE 'CREATE INDEX IF NOT EXISTS aircraft_tracks_icao_timestamp_idx ON aircraft_tracks (icao, "timestamp" DESC)';
         EXECUTE 'CREATE INDEX IF NOT EXISTS aircraft_tracks_geom_gix ON aircraft_tracks USING GIST (geom)';
     END IF;

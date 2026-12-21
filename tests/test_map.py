@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
+import shutil
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from airwatch import main
@@ -19,6 +25,7 @@ from airwatch.web import (
     netutil,
     resolve_bind_host,
 )
+from airwatch.web.stream import register_stream
 
 
 def test_resolve_bind_host_passthrough_for_explicit_address():
@@ -103,11 +110,25 @@ async def test_map_state_endpoint_returns_geofences_and_aircraft():
         index = client.get("/")
         assert index.status_code == 200
         assert "AirWatch Live Map" in index.text
+        scripts = ["leaflet.js", "/assets/replay.js", "/assets/insights.js", "/assets/dashboard.js"]
+        positions = [index.text.index(script) for script in scripts]
+        assert positions == sorted(positions)
+        assert index.text.index("/assets/feed.js") < positions[-1]
+        assert client.get("/assets/feed.js").status_code == 200
+        for script in scripts[1:]:
+            style = script.removesuffix(".js") + ".css"
+            assert style in index.text
+            assert client.get(style).status_code == 200
+            assert client.get(script).status_code == 200
+        assert client.get("/assets/map_app.py").status_code == 404
 
         assert client.get("/healthz").json()["status"] == "ok"
 
         state = client.get("/api/state").json()
         assert state["refresh_seconds"] == 3
+        assert state["mode"] == "simulation"
+        assert state["feed_status"] == "live"
+        assert datetime.fromisoformat(state["last_poll"])
         assert datetime.fromisoformat(state["now"])
         assert isinstance(state["geofences"], list)
         assert isinstance(state["aircraft"], list)
@@ -116,42 +137,120 @@ async def test_map_state_endpoint_returns_geofences_and_aircraft():
         assert state["geofences"][0]["radius_miles"] == 25
         assert state["aircraft"]  # mock synthetic provider yields positioned aircraft
         ac = state["aircraft"][0]
+        assert datetime.fromisoformat(ac["timestamp"])
         assert {"icao", "lat", "lon", "heading"} <= set(ac)
     finally:
         await engine.close()
 
 
-def test_map_browser_polling_bounds_requests_and_retains_last_good_state():
-    html = (
-        Path(__file__).parents[1] / "airwatch" / "web" / "index.html"
-    ).read_text(encoding="utf-8")
+@pytest.mark.asyncio
+async def test_map_stream_shares_snapshots_and_sends_heartbeats_when_unchanged():
+    app = FastAPI()
+    config = AirWatchConfig(map=MapConfig(refresh_seconds=1))
+    collect = AsyncMock(
+        side_effect=[
+            {"now": "first", "aircraft": []},
+            {"now": "second", "aircraft": []},
+            {"now": "third", "aircraft": [{"icao": "abc123"}]},
+        ]
+    )
+    register_stream(app, AsyncMock(), config, collect)
+    endpoint = next(r.endpoint for r in app.routes if r.path == "/api/stream")
+    first, second = await endpoint(), await endpoint()
+    assert first.media_type == "text/event-stream"
+    a, b = first.body_iterator, second.body_iterator
+    try:
+        one, two = await asyncio.gather(anext(a), anext(b))
+        assert one == two
+        assert json.loads(one.removeprefix("data: "))["now"] == "first"
+        assert collect.await_count == 1
+        assert (await anext(a)).startswith("event: heartbeat\n")
+        fresh = (await endpoint()).body_iterator
+        assert json.loads((await anext(fresh)).removeprefix("data: "))["now"] == "second"
+        await fresh.aclose()
+        updated = await anext(a)
+        assert json.loads(updated.removeprefix("data: "))["aircraft"] == [{"icao": "abc123"}]
+        assert collect.await_count == 3
+    finally:
+        await a.aclose()
+        await b.aclose()
 
-    assert "const REQUEST_TIMEOUT_MS = 10000;" in html
-    assert "const controller = new AbortController();" in html
-    assert "signal: controller.signal" in html
-    assert "clearTimeout(requestTimeout);" in html
-    assert "setTimeout(tick, refreshMs);" in html
-    assert "let lastSuccessfulUpdate = null;" in html
-    assert "lastSuccessfulUpdate = new Date(data.now);" in html
-    assert "last update ${lastSuccessfulUpdate.toLocaleTimeString()}" in html
-    assert "data.geofences || []" not in html
-    assert "data.aircraft || []" not in html
-    assert "data.detections || []" not in html
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node required for trajectory test")
+def test_browser_projects_from_original_fix_only_for_fresh_known_tracks():
+    script = Path(__file__).parents[1] / "airwatch" / "web" / "trajectory.js"
+    subprocess.run(
+        ["node", "-e", """
+        const assert = require('node:assert/strict');
+        global.window = global;
+        require(process.argv[1]);
+        const t = new Date(0).toISOString();
+        const ac = Object.freeze({lat:0, lon:0, timestamp:t, ingested_at:t,
+                                  heading:90, ground_speed_kt:360});
+        const p = projectFix(ac, 5000);
+        assert.ok(Math.abs(p.lat) < 1e-8);
+        assert.ok(Math.abs(p.lon * 111195 - 926) < 0.1);
+        assert.ok(projectFix({...ac, lon:179.999}, 5000).lon < -179);
+        assert.ok(projectFix({...ac, heading:0}, 5000).lat > 0);
+        for (const invalid of [{heading:null}, {ground_speed_kt:0}, {ingested_at:null}]) {
+          const fix = {...ac, ...invalid};
+          assert.equal(projectFix(fix, 5000), fix);
+        }
+        assert.equal(projectFix(ac, 10001), ac);
+        assert.equal(projectFix(ac, -100), ac);
+        """, str(script)],
+        check=True,
+    )
 
 
-def test_map_browser_rejects_failed_or_invalid_snapshots_before_rendering():
-    html = (
-        Path(__file__).parents[1] / "airwatch" / "web" / "index.html"
-    ).read_text(encoding="utf-8")
-
-    validation = html.index("const data = validateState(decoded);")
-    rendering = html.index("drawGeofences(data.geofences);")
-    assert html.index("if (!res.ok) throw new HttpResponseError(res.status);") < validation
-    assert validation < rendering
-    assert "Array.isArray(data.geofences)" in html
-    assert "Array.isArray(data.aircraft)" in html
-    assert "Array.isArray(data.detections)" in html
-    assert "Number.isInteger(data.refresh_seconds)" in html
-    assert "Number.isNaN(Date.parse(data.now))" in html
-    assert "status = 'invalid response';" in html
-    assert "status = 'disconnected (request timed out)';" in html
+@pytest.mark.skipif(not shutil.which("node"), reason="Node required for feed client test")
+def test_map_browser_stream_falls_back_once_and_retains_last_good_state():
+    feed = Path(__file__).parents[1] / "airwatch" / "web" / "feed.js"
+    subprocess.run(
+        [
+            "node",
+            "-e",
+            """
+        const assert = require('node:assert/strict');
+        global.window = global;
+        const timers = new Map();
+        global.setTimeout = (fn, ms) => { timers.set(fn, ms); return fn; };
+        global.clearTimeout = fn => timers.delete(fn);
+        let source, polls = 0;
+        global.EventSource = class {
+          constructor(url) { assert.equal(url, '/api/stream'); source = this; }
+          addEventListener(event, fn) { this[event] = fn; }
+          close() { this.closed = true; }
+        };
+        const valid = {mode:'live', feed_status:'waiting', now:new Date().toISOString(),
+                       last_poll:null, refresh_seconds:3, geofences:[], aircraft:[], detections:[]};
+        global.fetch = async (url, options) => {
+          assert.equal(url, '/api/state');
+          assert.ok(options.signal);
+          assert.ok(source.closed);
+          polls++;
+          return {ok:true, json:async () => polls === 1 ? {...valid, aircraft:null} : valid};
+        };
+        require(process.argv[1]);
+        const updates = [], errors = [];
+        airwatchFeed.start(data => updates.push(data), error => errors.push(error));
+        source.onmessage({data: JSON.stringify(valid)});
+        source.heartbeat();
+        assert.equal(polls, 0);
+        assert.equal(timers.size, 1);
+        source.onmessage({data: '{}'});
+        source.onerror();
+        setImmediate(async () => {
+          assert.equal(polls, 1);
+          assert.deepEqual(updates, [valid]);
+          assert.deepEqual(errors, ['invalid response', 'invalid response']);
+          assert.deepEqual([...timers.values()], [3000]);
+          await [...timers.keys()][0]();
+          assert.equal(updates.length, 2);
+        });
+        """,
+            str(feed),
+        ],
+        check=True,
+        timeout=10,
+    )
