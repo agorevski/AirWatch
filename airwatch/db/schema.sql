@@ -1,18 +1,8 @@
--- Idempotent PostgreSQL/PostGIS/TimescaleDB schema for AirWatch.
--- Geometry columns and spatial functions require PostGIS; hypertables require TimescaleDB.
+-- Idempotent PostgreSQL schema for AirWatch. TimescaleDB hypertables are used when available.
+-- Databases created by older versions keep their unused PostGIS geom columns.
 
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'postgis') THEN
-        BEGIN
-            EXECUTE 'CREATE EXTENSION IF NOT EXISTS postgis';
-        EXCEPTION WHEN OTHERS THEN
-            RAISE NOTICE 'PostGIS extension could not be enabled: %', SQLERRM;
-        END;
-    ELSE
-        RAISE NOTICE 'PostGIS extension is not available; geometry-backed tables will be skipped.';
-    END IF;
-
     IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb') THEN
         BEGIN
             EXECUTE 'CREATE EXTENSION IF NOT EXISTS timescaledb';
@@ -56,49 +46,34 @@ CREATE INDEX IF NOT EXISTS detections_icao_last_seen_idx ON detections (aircraft
 DROP INDEX IF EXISTS detections_last_seen_idx;
 DROP INDEX IF EXISTS detections_aircraft_icao_idx;
 
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'postgis') THEN
-        EXECUTE $ddl$
-            CREATE TABLE IF NOT EXISTS aircraft_tracks (
-                id bigserial,
-                icao text,
-                callsign text,
-                registration text,
-                lat double precision,
-                lon double precision,
-                altitude_ft int,
-                ground_speed double precision,
-                heading double precision,
-                vertical_rate int,
-                geom geometry(Point,4326),
-                "timestamp" timestamptz NOT NULL
-            )
-        $ddl$;
+CREATE TABLE IF NOT EXISTS aircraft_tracks (
+    id bigserial,
+    icao text,
+    callsign text,
+    registration text,
+    lat double precision,
+    lon double precision,
+    altitude_ft int,
+    ground_speed double precision,
+    heading double precision,
+    vertical_rate int,
+    "timestamp" timestamptz NOT NULL
+);
 
-        EXECUTE $ddl$
-            CREATE TABLE IF NOT EXISTS geofences (
-                id bigserial PRIMARY KEY,
-                name text UNIQUE,
-                kind text,
-                center_lat double precision,
-                center_lon double precision,
-                radius_miles double precision,
-                polygon jsonb,
-                geom geometry(Geometry,4326),
-                created_at timestamptz DEFAULT now()
-            )
-        $ddl$;
-    ELSE
-        RAISE NOTICE 'PostGIS is not enabled; skipped aircraft_tracks and geofences tables.';
-    END IF;
-END;
-$$;
+CREATE TABLE IF NOT EXISTS geofences (
+    id bigserial PRIMARY KEY,
+    name text UNIQUE,
+    kind text,
+    center_lat double precision,
+    center_lon double precision,
+    radius_miles double precision,
+    polygon jsonb,
+    created_at timestamptz DEFAULT now()
+);
 
 DO $$
 BEGIN
-    IF to_regclass('aircraft_tracks') IS NOT NULL
-       AND EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') THEN
+    IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') THEN
         EXECUTE $ts$
             SELECT create_hypertable('aircraft_tracks', 'timestamp', if_not_exists => TRUE)
         $ts$;
@@ -108,15 +83,12 @@ EXCEPTION WHEN OTHERS THEN
 END;
 $$;
 
-DO $$
-BEGIN
-    IF to_regclass('aircraft_tracks') IS NOT NULL THEN
-        -- Timescale requires the partition column in every unique index.
-        ALTER TABLE aircraft_tracks ADD COLUMN IF NOT EXISTS write_key bytea;
-        CREATE UNIQUE INDEX IF NOT EXISTS aircraft_tracks_write_key_idx
-            ON aircraft_tracks (write_key, "timestamp");
-        EXECUTE 'CREATE INDEX IF NOT EXISTS aircraft_tracks_icao_timestamp_idx ON aircraft_tracks (icao, "timestamp" DESC)';
-        EXECUTE 'CREATE INDEX IF NOT EXISTS aircraft_tracks_geom_gix ON aircraft_tracks USING GIST (geom)';
-    END IF;
-END;
-$$;
+-- Timescale requires the partition column in every unique index.
+ALTER TABLE aircraft_tracks ADD COLUMN IF NOT EXISTS write_key bytea;
+CREATE UNIQUE INDEX IF NOT EXISTS aircraft_tracks_write_key_idx
+    ON aircraft_tracks (write_key, "timestamp");
+CREATE INDEX IF NOT EXISTS aircraft_tracks_icao_timestamp_idx
+    ON aircraft_tracks (icao, "timestamp" DESC);
+-- Rows arrive in time order, so a tiny BRIN index is enough for retention deletes.
+CREATE INDEX IF NOT EXISTS aircraft_tracks_timestamp_brin
+    ON aircraft_tracks USING BRIN ("timestamp");

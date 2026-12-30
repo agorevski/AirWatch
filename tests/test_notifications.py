@@ -203,11 +203,6 @@ async def test_invoke_first_propagates_first_matching_method_failure():
             lambda notifier: notifier._create_geofence("Home", 1.0, 2.0, 3.0),
             "Created",
         ),
-        (
-            "Watchlist update",
-            lambda notifier: notifier._add_watchlist("abc123"),
-            "Added",
-        ),
     ],
 )
 async def test_unsupported_mutations_never_look_successful(operation, invoke, forbidden):

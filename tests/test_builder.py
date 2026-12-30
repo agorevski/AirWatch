@@ -168,7 +168,7 @@ async def test_repository_readiness_failure_closes_and_falls_back(monkeypatch, c
 
     class UnreadyRepository(CloseSpy):
         async def init_schema(self):
-            raise RepositoryNotReadyError(["postgis", "aircraft_tracks"])
+            raise RepositoryNotReadyError(["aircraft_tracks", "geofences"])
 
     repository = UnreadyRepository("repository", events)
 

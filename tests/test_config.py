@@ -223,6 +223,7 @@ def test_config_error_does_not_echo_invalid_value():
         ("suppression: {same_aircraft: infh}", r"suppression\.same_aircraft must be a duration"),
         ("redis: {track_ttl_seconds: forever}", r"redis\.track_ttl_seconds must be an integer"),
         ("redis: {track_ttl_seconds: 0}", r"redis\.track_ttl_seconds must be at least 1"),
+        ("database: {retention_days: -1}", r"database\.retention_days must be between 0 and 36500"),
     ],
 )
 def test_bad_yaml_values_raise_config_error_naming_the_field(tmp_path, yaml_text, message):

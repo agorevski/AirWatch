@@ -184,21 +184,13 @@ class Repository:
     async def add_geofence(self, geofence: Geofence) -> int:
         """Insert a geofence and return its database id."""
         polygon_json = json.dumps([list(point) for point in geofence.polygon])
-        polygon_geojson = _polygon_geojson(geofence)
         row_id = await self._pool.fetchval(
             """
             INSERT INTO geofences (
-                name, kind, center_lat, center_lon, radius_miles, polygon, geom
+                name, kind, center_lat, center_lon, radius_miles, polygon
             )
             VALUES (
-                $1, $2, $3, $4, $5, $6::jsonb,
-                CASE
-                    WHEN $2 = 'radius' AND $3 IS NOT NULL AND $4 IS NOT NULL
-                        THEN ST_SetSRID(ST_MakePoint($4, $3), 4326)
-                    WHEN $7::text IS NOT NULL
-                        THEN ST_SetSRID(ST_GeomFromGeoJSON($7), 4326)
-                    ELSE NULL
-                END
+                $1, $2, $3, $4, $5, $6::jsonb
             )
             RETURNING id
             """,
@@ -208,7 +200,6 @@ class Repository:
             geofence.center_lon,
             geofence.radius_miles,
             polygon_json,
-            polygon_geojson,
         )
         return int(row_id)
 
@@ -217,33 +208,34 @@ class Repository:
         status = await self._pool.execute("DELETE FROM geofences WHERE id = $1", geofence_id)
         return status.endswith(" 1")
 
+    async def delete_older_than(self, cutoff: datetime) -> tuple[int, int]:
+        """Delete track points and detections before ``cutoff``; return both counts."""
+        tracks = await self._pool.execute(
+            'DELETE FROM aircraft_tracks WHERE "timestamp" < $1', cutoff
+        )
+        detections = await self._pool.execute("DELETE FROM detections WHERE last_seen < $1", cutoff)
+        return int(tracks.split()[-1]), int(detections.split()[-1])
+
 
 _INSERT_TRACK_SQL = """
 INSERT INTO aircraft_tracks (
     icao, callsign, registration, lat, lon, altitude_ft, ground_speed,
-    heading, vertical_rate, geom, "timestamp", write_key
+    heading, vertical_rate, "timestamp", write_key
 )
 VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9,
-    CASE
-        WHEN $4 IS NOT NULL AND $5 IS NOT NULL THEN ST_SetSRID(ST_MakePoint($5, $4), 4326)
-        ELSE NULL
-    END,
-    $10, $11
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
 )
 ON CONFLICT (write_key, "timestamp") DO NOTHING
 """
 
 _VERIFY_SCHEMA_SQL = """
 SELECT
-    EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'postgis') AS postgis,
     to_regclass('aircraft_tracks') IS NOT NULL AS aircraft_tracks,
     to_regclass('detections') IS NOT NULL AS detections,
     to_regclass('geofences') IS NOT NULL AS geofences
 """
 
 _REQUIRED_SCHEMA_CAPABILITIES = (
-    "postgis",
     "aircraft_tracks",
     "detections",
     "geofences",
@@ -323,12 +315,3 @@ def _json_value(value: Any, default: Any) -> Any:
     if isinstance(value, str):
         return json.loads(value)
     return value
-
-
-def _polygon_geojson(geofence: Geofence) -> str | None:
-    if geofence.kind != "polygon" or len(geofence.polygon) < 3:
-        return None
-    coordinates = [[lon, lat] for lat, lon in geofence.polygon]
-    if coordinates[0] != coordinates[-1]:
-        coordinates.append(coordinates[0])
-    return json.dumps({"type": "Polygon", "coordinates": [coordinates]})

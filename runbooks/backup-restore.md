@@ -66,6 +66,10 @@ to an operational database without explicit approval.
    Inventory readability detects a wrong/corrupt format, but it is not a restore
    rehearsal.
 
+Archives of a database that still has the PostGIS extension restore only into a
+PostGIS image. Set `POSTGRES_IMAGE` (and `DRILL_POSTGRES_IMAGE` for the drill
+below) to `postgis/postgis:16-3.4` for those.
+
 ## 2. Rehearse in an isolated Compose project
 
 Use synthetic data when testing the procedure. If a protected operational
@@ -78,7 +82,7 @@ environment.
    ```yaml
    services:
      postgres:
-       image: postgis/postgis:16-3.4
+       image: ${DRILL_POSTGRES_IMAGE:-postgres:16}
        environment:
          POSTGRES_USER: ${DRILL_POSTGRES_USER:-airwatch}
          POSTGRES_PASSWORD: ${DRILL_POSTGRES_PASSWORD:?set DRILL_POSTGRES_PASSWORD}
@@ -134,9 +138,6 @@ environment.
    ```bash
    $DRILL exec -T postgres sh -c \
      'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
-       "SELECT extversion FROM pg_extension WHERE extname = '\''postgis'\'';"'
-   $DRILL exec -T postgres sh -c \
-     'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
        "SELECT count(*) FROM detections;
         SELECT count(*) FROM aircraft_tracks;
         SELECT count(*) FROM geofences;"'
@@ -170,17 +171,14 @@ database target, archive, maintenance window, and expected data-loss boundary.
    ```
 
    Identify every database writer, including separately deployed importers or
-   workers not declared in this Compose file. In this repository, `backend` is a
-   writer and the optional `discord-bot` profile also runs `airwatch run`.
+   workers not declared in this Compose file. In this repository, `backend` is the
+   only writer.
 
-3. Stop only writers that were active. Do not start an inactive profile merely
-   to stop it:
+3. Stop only writers that were active:
 
    ```bash
    grep -qx backend "$ACTIVE_FILE" &&
      docker compose stop backend
-   grep -qx discord-bot "$ACTIVE_FILE" &&
-     docker compose --profile discord stop discord-bot
    ```
 
    Stop any separately deployed writers with their deployment mechanism. Verify
@@ -216,8 +214,7 @@ Run database validation while writers remain stopped:
 ```bash
 docker compose exec -T postgres sh -c \
   'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
-    "SELECT extversion FROM pg_extension WHERE extname = '\''postgis'\'';
-     SELECT count(*) FROM detections;
+    "SELECT count(*) FROM detections;
      SELECT count(*) FROM aircraft_tracks;
      SELECT count(*) FROM geofences;"'
 ```
@@ -229,15 +226,12 @@ that appear in the saved active-service list:
 ```bash
 grep -qx backend "$ACTIVE_FILE" &&
   docker compose start backend
-grep -qx discord-bot "$ACTIVE_FILE" &&
-  docker compose --profile discord start discord-bot
 docker compose ps
 curl --fail http://localhost:8000/health
 curl --fail 'http://localhost:8000/detections?limit=1'
 ```
 
-An originally inactive profile remains inactive. Application checks supplement,
-but do not replace, the database content checks. Record the result, recovery
+Application checks supplement, but do not replace, the database content checks. Record the result, recovery
 duration, approver, and any follow-up privately.
 
 ## Recovery drill checklist
@@ -247,7 +241,7 @@ duration, approver, and any follow-up privately.
 - Source backup timestamp, protected location, and inventory result
 - Confirmed target Compose project/host/database
 - Previously active writers and stop/restart result
-- Expected table counts, known synthetic record, and PostGIS result
+- Expected table counts and known synthetic record
 - Pass/fail, failure diagnostics, and recovery duration
 
 Do not commit completed recovery records, secrets, archive contents, or real

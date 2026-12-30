@@ -82,7 +82,7 @@ python -m airwatch -c config.example.yaml simulate --cycles 3 --no-maps -v
   docker compose logs --tail=100 postgres
   ```
 
-- Ensure PostGIS is available. It is required: without it `schema.sql` skips `aircraft_tracks` and `geofences`, and the backend rejects the incomplete schema and runs without any persistence, including `detections`.
+- `could not access file "$libdir/postgis-3"` means a volume from the old PostGIS image is running on plain PostgreSQL. Follow [the PostGIS upgrade step](deploy.md#upgrade-a-postgis-volume).
 
 ## Discord token or permission errors
 
@@ -97,7 +97,7 @@ python -m airwatch -c config.example.yaml simulate --cycles 3 --no-maps -v
 - Set `discord.enabled: true`, `DISCORD_BOT_TOKEN`, and `DISCORD_CHANNEL_ID`.
 - Invite the bot with permissions to view/send messages and use application commands.
 - If using guild command sync, set `command_guild_id` to the guild ID.
-- Restart backend or the `discord-bot` profile after token changes.
+- Recreate `backend` after token changes; see [operations](operations.md#rotate-a-discord-token).
 
 ## Map/font warnings
 

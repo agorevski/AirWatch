@@ -70,6 +70,41 @@ python -m airwatch -c config.example.yaml geofences
 
 6. Verify health, logs, and a short operational cycle.
 
+### Upgrade a PostGIS volume
+
+AirWatch no longer uses PostGIS, and Compose now defaults to `postgres:16`. Skip
+this section for new installs and when persistence was never enabled.
+
+On a volume created with `postgis/postgis:16-3.4`, writes fail under the new
+image until the extension is removed. To postpone the change, set
+`POSTGRES_IMAGE=postgis/postgis:16-3.4` in `.env`; AirWatch works with either.
+
+To switch, back up first, then run this **before** changing the image. It
+permanently drops the `geom` columns, which duplicate `lat`/`lon` and the fence
+fields, and anything else in the database that depends on PostGIS:
+
+```bash
+docker compose stop backend
+docker compose exec -T postgres sh -c \
+  'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
+    "DROP EXTENSION postgis CASCADE"'
+```
+
+Then start the new image. Its newer system libraries can sort text differently,
+so rebuild the indexes before restarting the backend:
+
+```bash
+docker compose up -d --wait postgres
+docker compose exec -T postgres sh -c \
+  'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+    -c "REINDEX DATABASE" \
+    -c "ALTER DATABASE \"$POSTGRES_DB\" REFRESH COLLATION VERSION"'
+docker compose up --build -d
+```
+
+Versions before this change require PostGIS, so rolling back to one also means
+restoring the backup under the PostGIS image.
+
 ## Rollback
 
 1. Checkout the previous commit or release tag.

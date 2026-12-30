@@ -6,10 +6,9 @@
 
 | Service | Image/build | Purpose |
 |---|---|---|
-| `postgres` | `postgis/postgis:16-3.4` | PostgreSQL with PostGIS for tracks, detections, and geofences. |
+| `postgres` | `postgres:16` (override with `POSTGRES_IMAGE`) | Tracks, detections, and geofences. |
 | `redis` | `redis:7-alpine` | Rolling 24h track cache, started with append-only persistence. |
 | `backend` | local `Dockerfile` | Runs `python -m airwatch run --config /app/config.yaml`. |
-| `discord-bot` | profile `discord` | Optional separate process running `--notifier discord`. Normally the backend owns the configured notifier. |
 
 ## First start
 
@@ -60,7 +59,9 @@ Schema tables:
 - `aircraft_tracks`
 - `geofences`
 
-PostGIS is required. Without it `schema.sql` skips `aircraft_tracks` and `geofences`, and the backend rejects the incomplete schema and runs without any persistence, including `detections`.
+Plain PostgreSQL is enough. Volumes created with the older PostGIS image need the one-time step in [the upgrade runbook](../runbooks/deploy.md#upgrade-a-postgis-volume).
+
+Every detection is stored, including repeats that alert suppression hides, so set `database.retention_days` to bound growth. It is off unless set; the example config uses 90 days.
 
 TimescaleDB hypertable setup is attempted only if the extension exists.
 
@@ -82,13 +83,9 @@ DISCORD_BOT_TOKEN=...
 DISCORD_CHANNEL_ID=...
 ```
 
-Run the backend with `--notifier discord` or rely on auto-selection when enabled and a token is present. If you use the optional split worker:
+Run the backend with `--notifier discord` or rely on auto-selection when enabled and a token is present.
 
-```bash
-docker compose --profile discord up -d discord-bot
-```
-
-Avoid running two active Discord notifiers against the same channel unless duplicate notifications are intentional.
+Run only one AirWatch process per feed and channel: each runs the full engine, so a second one duplicates polling and alerts.
 
 ## Single-VPS notes
 

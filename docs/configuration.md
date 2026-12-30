@@ -93,6 +93,7 @@ loading remain runtime errors.
 |---|---:|---:|---|
 | `enabled` | `true` | `false` | Native booleans and quoted `true`/`false` are accepted. Repository creation is skipped when false. |
 | `dsn` | `DATABASE_URL` or empty | `ENV` | PostgreSQL DSN, e.g. `postgresql://airwatch:pw@postgres:5432/airwatch`. |
+| `retention_days` | `0` | `90` | Deletes track points and detections older than this many days, at startup and then hourly. `0` keeps everything. |
 
 When the repository is unavailable, the engine still runs, but detections/geofences are not persisted and API endpoints other than `/health` return 503.
 

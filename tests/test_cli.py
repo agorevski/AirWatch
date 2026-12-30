@@ -174,16 +174,12 @@ def test_shipped_docker_and_compose_commands_match_cli_contract():
     commands = [json.loads(match.group(1))]
 
     compose = yaml.safe_load(Path("docker-compose.yml").read_text(encoding="utf-8"))
-    commands.extend(
-        shlex.split(compose["services"][service]["command"])
-        for service in ("backend", "discord-bot")
-    )
+    commands.append(shlex.split(compose["services"]["backend"]["command"]))
 
     parsed = [_build_parser().parse_args(_application_args(command)) for command in commands]
     assert [(args.command, args.config, args.notifier) for args in parsed] == [
         ("run", "/app/config.yaml", None),
         ("run", "/app/config.yaml", None),
-        ("run", "/app/config.yaml", "discord"),
     ]
 
 

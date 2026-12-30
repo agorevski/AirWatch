@@ -55,12 +55,10 @@ class BotServices:
     track_store: Any = None
     repository: Any = None
     geofences: Any = None
-    watchlist: Any = None
     find_aircraft: Callable[[str], MaybeAwaitable] | None = None
     list_nearby: Callable[[], MaybeAwaitable] | None = None
     list_detections: Callable[[str | None, int], MaybeAwaitable] | None = None
     create_geofence: Callable[[str, float, float, float], MaybeAwaitable] | None = None
-    add_watchlist: Callable[[str], MaybeAwaitable] | None = None
 
 
 class DiscordNotifier(Notifier):
@@ -222,19 +220,7 @@ class DiscordNotifier(Notifier):
                 ),
             )
 
-        watchlist = app_commands.Group(name="watchlist", description="Manage watchlist")
-
-        @watchlist.command(name="add", description="Add an aircraft identifier to the watchlist")
-        async def watchlist_add(interaction: Any, id: str) -> None:
-            await _execute_command(
-                interaction,
-                "Watchlist update",
-                lambda: self._add_watchlist(id),
-                lambda result: _format_object(result, empty=f"Added {id}."),
-            )
-
         bot.tree.add_command(geofence)
-        bot.tree.add_command(watchlist)
 
     async def _channel(self) -> Any:
         if not self._configured or not self._bot or not self.config.channel_id:
@@ -316,16 +302,6 @@ class DiscordNotifier(Notifier):
             latitude,
             longitude,
             radius_miles,
-        )
-
-    async def _add_watchlist(self, aircraft_id: str) -> Any:
-        if self.services.add_watchlist:
-            return await _maybe_await(self.services.add_watchlist(aircraft_id))
-        return await _invoke_first(
-            (self.services.watchlist, self.services.repository),
-            ("add_watchlist", "add", "watchlist_add"),
-            "Watchlist update",
-            aircraft_id,
         )
 
 
@@ -443,7 +419,6 @@ def _emoji_for(detection_type: str) -> str:
         "hover": "🛑",
         "night_activity": "🌙",
         "repeated_passes": "🔁",
-        "watchlist": "👀",
     }
     return mapping.get(detection_type, "✈️")
 

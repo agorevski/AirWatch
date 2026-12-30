@@ -148,6 +148,8 @@ class DiscordConfig:
 class DatabaseConfig:
     dsn: str = ""
     enabled: bool = True
+    #: Delete rows older than this many days; 0 keeps everything.
+    retention_days: int = 0
 
 
 @dataclass(slots=True)
@@ -293,6 +295,9 @@ def config_from_dict(raw: dict[str, Any]) -> AirWatchConfig:
     database = DatabaseConfig(
         dsn=_resolve_secret(db_raw.get("dsn"), "DATABASE_URL"),
         enabled=_boolean(db_raw.get("enabled"), "database.enabled", True),
+        retention_days=_bounded_integer(
+            db_raw.get("retention_days"), "database.retention_days", 0, 0, 36500
+        ),
     )
 
     redis_raw = _mapping(raw.get("redis"), "redis")

@@ -1,4 +1,4 @@
-"""PostgreSQL / PostGIS / TimescaleDB persistence."""
+"""PostgreSQL / TimescaleDB persistence."""
 
 from __future__ import annotations
 

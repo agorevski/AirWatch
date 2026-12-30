@@ -17,9 +17,9 @@ x-airwatch-volumes: &airwatch-volumes
 
 services:
   postgres:
-    # Reliable PostGIS base for geospatial queries. TimescaleDB can be layered later
-    # (or swapped to a TimescaleDB + PostGIS image) if hypertables are required.
-    image: postgis/postgis:16-3.4
+    # Volumes created with the old postgis/postgis image need a one-time upgrade first;
+    # see runbooks/deploy.md. A TimescaleDB image also works if hypertables are wanted.
+    image: ${POSTGRES_IMAGE:-postgres:16}
     restart: unless-stopped
     env_file: *airwatch-env-file
     environment:
@@ -68,27 +68,6 @@ services:
     volumes: *airwatch-volumes
     ports:
       - "${AIRWATCH_API_PORT:-8000}:8000"
-    networks:
-      - airwatch
-
-  discord-bot:
-    # Optional split Discord worker. Do not enable this unless you intentionally
-    # want a separate process; by default backend runs the configured notifier.
-    profiles: ["discord"]
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: airwatch:local
-    restart: unless-stopped
-    command: python -m airwatch run --config /app/config.yaml --notifier discord
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    env_file: *airwatch-env-file
-    environment: *airwatch-environment
-    volumes: *airwatch-volumes
     networks:
       - airwatch
 

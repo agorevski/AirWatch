@@ -3,9 +3,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from types import SimpleNamespace
-from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -18,7 +16,7 @@ from airwatch.web.insights import Insights, register_insights
 
 
 @pytest.fixture
-def history(monkeypatch):
+def history(monkeypatch, tmp_path):
     now = datetime(2026, 1, 1, 12, tzinfo=UTC)
     monkeypatch.setattr("airwatch.web.insights.utcnow", lambda: now)
 
@@ -26,11 +24,7 @@ def history(monkeypatch):
         nonlocal now
         now += timedelta(**kwargs)
 
-    path = Path(f".insights-{uuid4()}.sqlite")
-    try:
-        yield Insights(path), advance
-    finally:
-        path.unlink(missing_ok=True)
+    return Insights(tmp_path / "insights.sqlite"), advance
 
 
 def fleet(lat=42.0):

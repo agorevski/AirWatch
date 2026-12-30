@@ -115,7 +115,6 @@ def _emoji_for(detection_type: str) -> str:
         "hover": "🛑",
         "night_activity": "🌙",
         "repeated_passes": "🔁",
-        "watchlist": "👀",
     }
     return mapping.get(detection_type, "✈️")
 

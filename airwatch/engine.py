@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta
 from time import monotonic
 from typing import Any
 
@@ -33,6 +33,7 @@ logger = logging.getLogger("airwatch.engine")
 
 _PRUNE_INTERVAL_SECONDS = 3600.0
 _PRUNE_RETRY_SECONDS = 300.0
+_RETENTION_INTERVAL_SECONDS = 3600.0
 _DIGEST_RETRY_SECONDS = 900.0
 _MAX_NEW_ICAOS = 5000
 
@@ -242,8 +243,28 @@ class DetectionEngine:
         queue: asyncio.Queue[tuple[list[Aircraft], list[Detection]] | None] = asyncio.Queue(4)
         async with asyncio.TaskGroup() as group:
             group.create_task(self._publisher(queue))
+            retention = group.create_task(self._enforce_retention())
             await self._poll(queue)
+            retention.cancel()
             await queue.put(None)
+
+    async def _enforce_retention(self) -> None:
+        """Delete expired database rows hourly, without delaying polling."""
+        days = self.config.database.retention_days
+        if self.repository is None or not days:
+            return
+        while True:
+            try:
+                tracks, detections = await self.repository.delete_older_than(
+                    utcnow() - timedelta(days=days)
+                )
+                if tracks or detections:
+                    logger.info(
+                        "retention removed %d track points and %d detections", tracks, detections
+                    )
+            except Exception:
+                logger.warning("database retention failed; retrying in an hour", exc_info=True)
+            await asyncio.sleep(_RETENTION_INTERVAL_SECONDS)
 
     async def _publisher(
         self, queue: asyncio.Queue[tuple[list[Aircraft], list[Detection]] | None]

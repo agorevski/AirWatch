@@ -134,21 +134,13 @@ def _build_bot_services(config: AirWatchConfig, store, repository) -> BotService
             return await repository.get_detections(limit=limit, detection_type=detection_type)
         return []
 
-    async def add_watchlist(identifier: str):
-        ident = (identifier or "").strip().lower()
-        if ident and ident not in config.whitelist:
-            config.whitelist.append(ident)
-        return {"whitelist": list(config.whitelist)}
-
     return BotServices(
         track_store=store,
         repository=repository,
         geofences=config.geofences,
-        watchlist=config.whitelist,
         find_aircraft=find_aircraft,
         list_nearby=list_nearby,
         list_detections=list_detections,
-        add_watchlist=add_watchlist,
     )
 
 

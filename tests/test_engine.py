@@ -414,3 +414,52 @@ async def test_geofence_added_during_evaluation_applies_to_the_next_one(center):
     assert seen == ["First"]
     engine._evaluate(track, 22, 6)
     assert seen == ["First", "First", "Second"]
+
+
+@pytest.mark.parametrize("failure", [None, OSError("database offline")])
+async def test_retention_deletes_expired_rows_while_running(failure):
+    repository = AsyncMock()
+    called = asyncio.Event()
+
+    async def delete(cutoff):
+        called.set()
+        if failure:
+            raise failure
+        return 1, 2
+
+    repository.delete_older_than.side_effect = delete
+    provider = AsyncMock(retry_after_seconds=0.0)
+
+    async def final_poll():
+        await called.wait()
+        engine.stop()
+        return []
+
+    provider.get_aircraft.side_effect = final_poll
+    engine = DetectionEngine(
+        config_from_dict({"database": {"retention_days": 30}}),
+        provider,
+        InMemoryTrackStore(),
+        [],
+        NullNotifier(),
+        repository=repository,
+    )
+    await asyncio.wait_for(engine.run_forever(), timeout=3)
+
+    repository.delete_older_than.assert_awaited_once()
+    age = datetime.now(UTC) - repository.delete_older_than.await_args.args[0]
+    assert age.total_seconds() == pytest.approx(30 * 86400, abs=5)
+
+
+async def test_retention_keeps_everything_unless_configured():
+    repository = AsyncMock()
+    engine = DetectionEngine(
+        config_from_dict({}),
+        AsyncMock(),
+        InMemoryTrackStore(),
+        [],
+        NullNotifier(),
+        repository=repository,
+    )
+    await asyncio.wait_for(engine._enforce_retention(), timeout=1)
+    repository.delete_older_than.assert_not_awaited()

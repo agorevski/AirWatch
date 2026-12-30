@@ -37,6 +37,7 @@ discord:
 database:
   enabled: false          # set true to persist to Postgres
   dsn: ENV                # reads DATABASE_URL, e.g. postgresql://airwatch:pw@postgres:5432/airwatch
+  retention_days: 90      # delete older tracks and detections; 0 keeps everything
 
 redis:
   url: ENV                # reads REDIS_URL; falls back to redis://localhost:6379/0

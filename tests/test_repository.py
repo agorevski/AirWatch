@@ -44,7 +44,6 @@ class FakePool:
 
 def _readiness(**overrides):
     values = {
-        "postgis": True,
         "aircraft_tracks": True,
         "detections": True,
         "geofences": True,
@@ -61,21 +60,20 @@ async def test_init_schema_executes_then_verifies_on_same_connection():
 
     assert [event for event, _ in connection.events] == ["execute", "fetchrow"]
     readiness_sql = connection.events[1][1]
-    assert "pg_extension" in readiness_sql
     assert "to_regclass('aircraft_tracks')" in readiness_sql
     assert "to_regclass('detections')" in readiness_sql
     assert "to_regclass('geofences')" in readiness_sql
 
 
-async def test_init_schema_rejects_missing_postgis_and_spatial_tables():
-    connection = FakeConnection(_readiness(postgis=False, aircraft_tracks=False, geofences=False))
+async def test_init_schema_reports_every_missing_table():
+    connection = FakeConnection(_readiness(aircraft_tracks=False, geofences=False))
     repository = Repository(FakePool(connection))
 
     with pytest.raises(RepositoryNotReadyError) as exc_info:
         await repository.init_schema()
 
-    assert exc_info.value.missing == ("postgis", "aircraft_tracks", "geofences")
-    assert str(exc_info.value) == "postgis, aircraft_tracks, geofences"
+    assert exc_info.value.missing == ("aircraft_tracks", "geofences")
+    assert str(exc_info.value) == "aircraft_tracks, geofences"
 
 
 async def test_init_schema_rejects_one_missing_required_table():
@@ -88,13 +86,13 @@ async def test_init_schema_rejects_one_missing_required_table():
     assert exc_info.value.missing == ("detections",)
 
 
-async def test_init_schema_does_not_require_timescaledb():
+async def test_init_schema_does_not_require_extensions():
     connection = FakeConnection(_readiness())
     repository = Repository(FakePool(connection))
 
     await repository.init_schema()
 
-    assert "timescaledb" not in connection.events[1][1].lower()
+    assert "pg_extension" not in connection.events[1][1].lower()
 
 
 async def test_init_schema_propagates_readiness_query_database_error():

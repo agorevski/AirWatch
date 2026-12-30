@@ -21,7 +21,7 @@ AirWatch is a self-hosted OSINT aircraft activity monitoring platform for Python
 - Providers for mock/synthetic data, dump1090/readsb/tar1090 JSON, and ADSBExchange-compatible HTTP APIs.
 - Radius and polygon geofences.
 - Eight detector plugins for loitering, repeated passes, orbits, racetrack patterns, low/slow flight, night activity, and unknown aircraft.
-- Rolling Redis track cache plus optional PostgreSQL/PostGIS archive.
+- Rolling Redis track cache plus optional PostgreSQL archive.
 - FastAPI REST API for health, geofences, and detections when the database repository is enabled.
 - Interactive live map web UI (Leaflet) with optional tailnet-only binding.
 - Console alerts, optional map snapshots, duplicate suppression, and daily digest formatting.
@@ -44,7 +44,7 @@ AirWatch is a self-hosted OSINT aircraft activity monitoring platform for Python
           +--------------------+
           |                    |
           v                    v
- PostgreSQL/PostGIS       notification sink
+ PostgreSQL               notification sink
  tracks + detections      console or Discord
           |
           v
@@ -89,7 +89,7 @@ cp config.example.yaml config.yaml
 docker compose up --build
 ```
 
-Compose starts PostGIS PostgreSQL, Redis, and the backend. Enable database persistence in `config.yaml` to make the REST geofence/detection endpoints usable.
+Compose starts PostgreSQL, Redis, and the backend. Enable database persistence in `config.yaml` to make the REST geofence/detection endpoints usable.
 
 ## CLI commands
 
@@ -132,7 +132,7 @@ See [docs/detectors.md](docs/detectors.md) for logic, thresholds, and confidence
 
 ## Discord alerts
 
-Set `discord.enabled: true`, provide `DISCORD_BOT_TOKEN` and `DISCORD_CHANNEL_ID`, then run with `--notifier discord` or allow auto-selection when a token is configured. The bot defines slash commands for `/aircraft`, `/nearby`, `/detections`, `/geofence create`, and `/watchlist add`; commands whose backing service is not available in the current configuration report that explicitly. See [docs/configuration.md](docs/configuration.md) and [runbooks/operations.md](runbooks/operations.md) for operational notes.
+Set `discord.enabled: true`, provide `DISCORD_BOT_TOKEN` and `DISCORD_CHANNEL_ID`, then run with `--notifier discord` or allow auto-selection when a token is configured. The bot defines slash commands for `/aircraft`, `/nearby`, `/detections`, and `/geofence create`; commands whose backing service is not available in the current configuration report that explicitly. See [docs/configuration.md](docs/configuration.md) and [runbooks/operations.md](runbooks/operations.md) for operational notes.
 
 ## Map UI
 

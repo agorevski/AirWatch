@@ -63,26 +63,11 @@ docker compose ps --services --status running
 2. Update `DISCORD_BOT_TOKEN` in `.env` using an approved secret-editing method.
    Do not print the token, dump container environments, or render expanded
    Compose configuration into logs.
-3. Recreate each **already active** consumer:
-
-   Default topology, where `backend` runs the configured notifier:
+3. Recreate `backend`, which runs the configured notifier:
 
    ```bash
    docker compose up -d --no-deps --force-recreate backend
    ```
-
-   If `discord-bot` was already listed as running for an intentionally enabled
-   split profile:
-
-   ```bash
-   docker compose --profile discord up -d --no-deps --force-recreate discord-bot
-   ```
-
-   Do not run the profile command when `discord-bot` was inactive; doing so
-   enables another notifier rather than refreshing an existing one. If both
-   services intentionally consume the changed value, recreate both. For other
-   environment changes, apply the same rule to every active consumer and leave
-   unrelated services untouched.
 
 4. Confirm container state, connection status in logs, and expected Discord
    functionality without exposing the token:
@@ -90,8 +75,6 @@ docker compose ps --services --status running
    ```bash
    docker compose ps
    docker compose logs --tail=100 backend
-   # Only when the split worker was already active:
-   docker compose --profile discord logs --tail=100 discord-bot
    ```
 
    A rejected token is logged at startup as `Discord bot stopped with an error`.
@@ -109,13 +92,12 @@ In a disposable Compose project, use an innocuous marker variable rather than a
 real token. Record the marker inside the disposable test container, change the
 marker in its environment file, and demonstrate that `restart` retains the old
 value while `up -d --no-deps --force-recreate <active-service>` loads the new
-value. Confirm that named-volume data survives, unrelated services are not
-recreated, and an inactive profile remains inactive. Do not perform this
-rehearsal against live AirWatch services.
+value. Confirm that named-volume data survives and unrelated services are not
+recreated. Do not perform this rehearsal against live AirWatch services.
 
 ## Reload bind-mounted configuration
 
-`config.yaml` is bind-mounted into `backend` and `discord-bot`. Unlike an
+`config.yaml` is bind-mounted into `backend`. Unlike an
 environment change, editing this host file changes what the existing container
 can read. AirWatch loads configuration at process startup, so restart only the
 active processes that need the changed YAML; container recreation is not
@@ -129,15 +111,6 @@ Edit `config.yaml`, sanity-check it, and restart the active backend:
 python -m airwatch -c config.yaml geofences
 docker compose restart backend
 ```
-
-If an intentionally enabled `discord-bot` process was also active and must load
-the same YAML change, restart that existing profile service too:
-
-```bash
-docker compose --profile discord restart discord-bot
-```
-
-Do not run the profile command for an inactive service.
 
 When the repository is enabled, database-managed geofences can be inspected and
 managed through the API:
@@ -154,9 +127,8 @@ The running detection engine uses its in-memory `config.geofences` list. API
 geofence persistence supports management/API consumers but does not update that
 already-loaded list.
 
-The Discord `/geofence create` command does take effect immediately, but only in
-the process whose bot handled it; a separate `backend` or `discord-bot` process
-is not updated. The fence is also stored when the repository is enabled, but the
+The Discord `/geofence create` command does take effect immediately. The fence
+is also stored when the repository is enabled, but the
 engine does not load stored geofences at startup. Add it to `config.yaml` to keep
 it across restarts.
 
