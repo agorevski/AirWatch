@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 from ..models import Detection, TrackPoint, clamp_confidence, is_finite_number
@@ -74,6 +74,36 @@ def points_inside_geofence(ctx: DetectionContext) -> list[TrackPoint]:
     """Return track points located inside the context geofence."""
 
     return [p for p in ctx.track.points if ctx.geofence.contains(p.latitude, p.longitude)]
+
+
+def duration_minutes(points: Sequence[TrackPoint]) -> float:
+    """Return minutes between the first and last of the ordered points."""
+    if len(points) < 2:
+        return 0.0
+    return (points[-1].timestamp - points[0].timestamp).total_seconds() / 60.0
+
+
+def longest_run(
+    segments: Iterable[Sequence[TrackPoint]],
+    qualifies: Callable[[TrackPoint], bool],
+) -> list[TrackPoint]:
+    """Return the longest-lasting contiguous qualifying run within any one segment.
+
+    The earliest run wins ties; runs without elapsed time yield an empty list.
+    """
+    best: list[TrackPoint] = []
+    for segment in segments:
+        current: list[TrackPoint] = []
+        for point in segment:
+            if qualifies(point):
+                current.append(point)
+                continue
+            if duration_minutes(current) > duration_minutes(best):
+                best = current
+            current = []
+        if duration_minutes(current) > duration_minutes(best):
+            best = current
+    return best
 
 
 def split_by_observation_gap(

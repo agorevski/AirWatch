@@ -109,6 +109,14 @@ class RedisTrackStore(TrackStore):
         raw = await self._client.get(self._latest_key(icao.strip().lower()))
         return self._decode_latest(raw, utcnow())
 
+    async def get_latest_many(self, icaos: list[str]) -> list[Aircraft | None]:
+        """Return the latest state for each ICAO in one round trip."""
+        if not icaos:
+            return []
+        raws = await self._client.mget([self._latest_key(icao) for icao in icaos])
+        now = utcnow()
+        return [self._decode_latest(raw, now) for raw in raws]
+
     def _decode_latest(self, raw: str | bytes | None, now: datetime) -> Aircraft | None:
         if raw is None:
             return None

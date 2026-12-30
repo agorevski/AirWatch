@@ -94,6 +94,9 @@ docker compose ps --services --status running
    docker compose --profile discord logs --tail=100 discord-bot
    ```
 
+   A rejected token is logged at startup as `Discord bot stopped with an error`.
+   The rest of AirWatch keeps running, so check for this line explicitly.
+
 An environment refresh is not a database credential migration. In particular,
 changing `POSTGRES_PASSWORD` and recreating `postgres` does not change the
 password of an existing role in the persistent database. Database credential
@@ -150,6 +153,12 @@ curl -X DELETE http://localhost:8000/geofences/1
 The running detection engine uses its in-memory `config.geofences` list. API
 geofence persistence supports management/API consumers but does not update that
 already-loaded list.
+
+The Discord `/geofence create` command does take effect immediately, but only in
+the process whose bot handled it; a separate `backend` or `discord-bot` process
+is not updated. The fence is also stored when the repository is enabled, but the
+engine does not load stored geofences at startup. Add it to `config.yaml` to keep
+it across restarts.
 
 ### Adjust detectors
 

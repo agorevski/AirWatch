@@ -33,18 +33,22 @@ class AlertSuppressor:
 
     def should_send(self, detection: Detection) -> bool:
         """Return False when the detection is inside either throttle window."""
+        self.prune()
+        return not self.is_suppressed(detection)
+
+    def is_suppressed(self, detection: Detection) -> bool:
+        """Check the throttle windows without modifying any state."""
         now = self.clock()
-        self.prune(now)
 
         last_key = self._by_key.get(detection.suppression_key())
         if last_key and self._within(now, last_key, self.same_alert_minutes):
-            return False
+            return True
 
         last_aircraft = self._by_icao.get(detection.icao)
         if last_aircraft and self._within(now, last_aircraft, self.same_aircraft_minutes):
-            return False
+            return True
 
-        return True
+        return False
 
     def record(self, detection: Detection) -> None:
         """Record that a detection was actually emitted."""

@@ -43,6 +43,10 @@ class TrackStore(abc.ABC):
     async def get_latest(self, icao: str) -> Aircraft | None:
         """Return the most recent full Aircraft state for an ICAO, if any."""
 
+    async def get_latest_many(self, icaos: list[str]) -> list[Aircraft | None]:
+        """Return :meth:`get_latest` for each ICAO, aligned with the input order."""
+        return [await self.get_latest(icao) for icao in icaos]
+
     async def prune(self) -> int:
         """Remove expired track points and return the number of points removed."""
         return 0

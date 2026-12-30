@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 import math
+import time
 from io import BytesIO
-from pathlib import Path
-from typing import Any
 
 import matplotlib
 
@@ -15,6 +15,11 @@ import matplotlib.pyplot as plt
 
 from airwatch.geo import Geofence, destination_point
 from airwatch.models import Detection, Track
+
+logger = logging.getLogger(__name__)
+
+_BASEMAP_WARNING_INTERVAL_SECONDS = 3600.0
+_last_basemap_warning: float | None = None
 
 
 def render_track_snapshot(
@@ -73,11 +78,6 @@ def render_track_snapshot(
         return buf.getvalue()
     finally:
         plt.close(fig)
-
-
-def save_track_snapshot(track: Track, path: str | Path, **kwargs: Any) -> None:
-    """Write a track snapshot PNG to disk."""
-    Path(path).write_bytes(render_track_snapshot(track, **kwargs))
 
 
 def _plot_track(ax: plt.Axes, track: Track) -> list[tuple[float, float, float, float]]:
@@ -225,8 +225,26 @@ def _maybe_add_basemap(ax: plt.Axes) -> None:
             attribution_size=6,
             alpha=0.35,
         )
-    except Exception:
-        return
+    except Exception as error:
+        _log_basemap_failure(error)
+
+
+def _log_basemap_failure(error: Exception) -> None:
+    """Warn at most once per interval so a tile outage does not flood the logs."""
+    global _last_basemap_warning
+    now = time.monotonic()
+    recently_warned = (
+        _last_basemap_warning is not None
+        and now - _last_basemap_warning < _BASEMAP_WARNING_INTERVAL_SECONDS
+    )
+    if not recently_warned:
+        _last_basemap_warning = now
+    logger.log(
+        logging.DEBUG if recently_warned else logging.WARNING,
+        "Basemap tile error; rendering snapshot without basemap: %s: %s",
+        type(error).__name__,
+        error,
+    )
 
 
 def _track_label(track: Track) -> str:

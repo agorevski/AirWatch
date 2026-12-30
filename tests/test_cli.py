@@ -228,3 +228,23 @@ def test_simulate_replay_unless_synthetic_requested(tmp_path, capsys, flags, exp
     )
     assert main(["simulate", "-c", str(config), "--cycles", "1", "--no-maps", *flags]) == 0
     assert f"simulate complete: {expected} detection(s)" in capsys.readouterr().out
+
+
+def test_detections_prints_aircraft_from_repository_rows(tmp_path, monkeypatch, capsys):
+    from airwatch.db.repository import _detection_row_to_dict
+
+    columns = (
+        "id aircraft_icao detection_type confidence first_seen last_seen geofence_name callsign "
+        "registration lat lon altitude_ft title summary metadata_json created_at"
+    ).split()
+    row = dict.fromkeys(columns) | {"aircraft_icao": "abc123", "detection_type": "hover"}
+    repository = AsyncMock()
+    repository.get_detections.return_value = [_detection_row_to_dict(row)]
+    monkeypatch.setattr(
+        "airwatch.db.repository.Repository.create", AsyncMock(return_value=repository)
+    )
+    config = tmp_path / "db.yaml"
+    config.write_text("database: {enabled: true, dsn: 'postgresql://unused/airwatch'}\n")
+
+    assert main(["detections", "-c", str(config)]) == 0
+    assert "abc123 conf=" in capsys.readouterr().out

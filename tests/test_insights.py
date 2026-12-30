@@ -1,4 +1,6 @@
 import sqlite3
+import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -11,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from airwatch.geo import Geofence
 from airwatch.models import Aircraft, Detection
+from airwatch.web import insights
 from airwatch.web.insights import Insights, register_insights
 
 
@@ -182,3 +185,67 @@ def test_insights_api_handles_disabled_and_empty_history(history):
         assert client.get("/api/insights").json()["hourly"][-1]["count"] is None
         db.record(fleet(), [], [])
         assert client.get("/api/insights").json()["today"]["aircraft"] == 2
+
+
+def record_route(db, advance):
+    db.record(fleet(), [], [])
+    advance(seconds=30)
+    db.record(fleet(42.04), [], [])
+
+
+def test_routes_are_cached_briefly_while_other_data_stays_live(history, monkeypatch):
+    db, advance = history
+    clock = 0.0
+    monkeypatch.setattr(insights, "monotonic", lambda: clock)
+    record_route(db, advance)
+    advance(days=1)
+    record_route(db, advance)
+    first = db.summary()
+    assert first["routes"][0]["count"] == 4
+    first["routes"][0]["count"] = -1  # Callers cannot corrupt the cache.
+
+    advance(seconds=30)
+    db.record([*fleet(), Aircraft("xyz", latitude=1, longitude=2)], [], [])
+    advance(seconds=30)
+    db.record(fleet(42.04), [], [])
+    data = db.summary()
+    assert data["today"]["aircraft"] == 3
+    assert data["routes"][0]["count"] == 4
+
+    clock = insights._ROUTES_TTL
+    assert db.summary()["routes"][0]["count"] == 6
+
+
+def test_cached_routes_follow_the_day_window_and_pruning(history, monkeypatch):
+    db, advance = history
+    monkeypatch.setattr(insights, "monotonic", lambda: 0.0)
+    record_route(db, advance)
+    advance(days=1)
+    record_route(db, advance)
+    assert db.summary()["routes"][0]["days"] == 2
+    advance(days=26)
+    assert db.summary()["routes"][0]["days"] == 2
+    advance(days=1)  # The first day leaves the 28-day window.
+    assert db.summary()["routes"] == []
+    db.record([], [], [])
+    assert db.summary()["routes"] == []
+
+
+def test_concurrent_summaries_compute_routes_once_and_retry_after_errors(history, monkeypatch):
+    db, _ = history
+    calls = []
+
+    def compute(conn, day):
+        calls.append(day)
+        time.sleep(0.05)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("busy")
+        return [{"count": 1}]
+
+    monkeypatch.setattr(insights, "_routes", compute)
+    with pytest.raises(sqlite3.OperationalError):
+        db.summary()
+    with ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(lambda _: db.summary()["routes"], range(8)))
+    assert results == [[{"count": 1}]] * 8
+    assert len(calls) == 2

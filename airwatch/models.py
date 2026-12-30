@@ -169,19 +169,6 @@ class Track:
     def last_seen(self) -> datetime | None:
         return self.points[-1].timestamp if self.points else None
 
-    def centroid(self) -> tuple[float, float] | None:
-        if not self.points:
-            return None
-        lat = sum(p.latitude for p in self.points) / len(self.points)
-        lon = sum(p.longitude for p in self.points) / len(self.points)
-        return lat, lon
-
-    def average_speed_kt(self) -> float | None:
-        speeds = [p.ground_speed_kt for p in self.points if p.ground_speed_kt is not None]
-        if not speeds:
-            return None
-        return sum(speeds) / len(speeds)
-
 
 @dataclass(slots=True)
 class Detection:

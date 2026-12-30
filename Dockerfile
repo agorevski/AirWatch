@@ -6,37 +6,20 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1 \
+    PIP_ROOT_USER_ACTION=ignore \
     MPLCONFIGDIR=/app/.cache/matplotlib
-
-# Runtime geospatial/native libraries used by matplotlib and optional map rendering.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        gdal-bin \
-        libgdal-dev \
-        libgeos-dev \
-        libproj-dev \
-        proj-bin \
-        proj-data \
-    && rm -rf /var/lib/apt/lists/*
 
 FROM base AS builder
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        build-essential \
-        gcc \
-        pkg-config \
-    && rm -rf /var/lib/apt/lists/*
-
 WORKDIR /build
-COPY . .
+COPY pyproject.toml README.md ./
 
-# pyproject.toml declares README.md as project metadata; keep image builds robust
-# when the repository checkout does not include one.
-RUN test -f README.md || printf '# AirWatch\n' > README.md
+# Export the dependency list on its own so that source and unrelated metadata
+# changes keep the runtime dependency layer cached.
+RUN python -c 'import tomllib; p = tomllib.load(open("pyproject.toml", "rb"))["project"]; print(*p["dependencies"], *p["optional-dependencies"]["maps"], sep="\n")' > /requirements.txt
 
-RUN python -m pip install --upgrade pip setuptools wheel \
-    && python -m pip wheel --wheel-dir /wheels ".[maps]"
+COPY airwatch ./airwatch
+RUN python -m pip wheel --no-deps --wheel-dir /wheels .
 
 FROM base AS runtime
 
@@ -45,13 +28,19 @@ RUN groupadd --system airwatch \
 
 WORKDIR /app
 
-COPY --from=builder /wheels /wheels
-RUN python -m pip install --no-index --find-links=/wheels "airwatch[maps]" \
-    && rm -rf /wheels
+# rasterio's wheel bundles GDAL, GEOS and PROJ but expects the system libexpat.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libexpat1 \
+    && rm -rf /var/lib/apt/lists/*
 
-COPY --chown=airwatch:airwatch . .
+COPY --from=builder /requirements.txt /requirements.txt
+RUN python -m pip install --only-binary=:all: -r /requirements.txt
+
 RUN mkdir -p /app/snapshots /app/.cache/matplotlib \
     && chown -R airwatch:airwatch /app
+
+RUN --mount=type=bind,from=builder,source=/wheels,target=/wheels \
+    python -m pip install --no-deps --no-index /wheels/*.whl
 
 USER airwatch
 EXPOSE 8000

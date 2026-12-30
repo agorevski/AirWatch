@@ -204,3 +204,43 @@ def test_config_error_does_not_echo_invalid_value():
     with pytest.raises(ConfigError) as caught:
         config_from_dict({"map": {"host": marker, "port": marker}})
     assert marker not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("yaml_text", "message"),
+    [
+        ("whitelist: N911LF", "whitelist must be a list"),
+        ("whitelist: [aabbcc, {icao: ddeeff}]", r"whitelist\[1\] must be"),
+        ('detectors: {hover: "no"}', r"detectors\.hover must be true or false"),
+        ("night_hours: {start: 23:00}", r"night_hours\.start must be a quoted"),
+        ("night_hours: {end: '25:00'}", r"night_hours\.end must be between"),
+        ("night_hours: {end: dawn}", r"night_hours\.end must be a time"),
+        (
+            "detector_options: {night_activity: {start: late}}",
+            r"detector_options\.night_activity\.start must be a time",
+        ),
+        ("suppression: {same_alert: soon}", r"suppression\.same_alert must be a duration"),
+        ("suppression: {same_aircraft: infh}", r"suppression\.same_aircraft must be a duration"),
+        ("redis: {track_ttl_seconds: forever}", r"redis\.track_ttl_seconds must be an integer"),
+        ("redis: {track_ttl_seconds: 0}", r"redis\.track_ttl_seconds must be at least 1"),
+    ],
+)
+def test_bad_yaml_values_raise_config_error_naming_the_field(tmp_path, yaml_text, message):
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml_text, encoding="utf-8")
+    with pytest.raises(ConfigError, match=message):
+        load_config(path)
+
+
+def test_accepted_scalar_forms_are_normalized(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        'detectors: {hover: "false", racetrack: "true", long_dwell: }\n'
+        "whitelist: [N911LF, 123456]\n"
+        "night_hours: {start: 0, end: 05:00}\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(path)
+    assert cfg.detectors == {"hover": False, "racetrack": True, "long_dwell": False}
+    assert cfg.whitelist == ["n911lf", "123456"]
+    assert (cfg.night_hours.start, cfg.night_hours.end) == (time(0), time(5))

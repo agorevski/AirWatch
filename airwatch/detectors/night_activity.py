@@ -5,7 +5,12 @@ from __future__ import annotations
 from datetime import UTC
 
 from ..models import Detection, TrackPoint, clamp_confidence
-from ._common import ConfiguredDetector, build_detection, points_inside_geofence
+from ._common import (
+    ConfiguredDetector,
+    build_detection,
+    duration_minutes,
+    points_inside_geofence,
+)
 from .base import DetectionContext
 
 
@@ -27,7 +32,7 @@ class NightActivityDetector(ConfiguredDetector):
             return []
 
         night_fraction = len(night_points) / len(inside_points)
-        dwell_minutes = self._duration_minutes(inside_points)
+        dwell_minutes = duration_minutes(inside_points)
         dwell_score = min(1.0, dwell_minutes / 60.0)
         confidence = clamp_confidence(30 + night_fraction * 45 + dwell_score * 25)
         detection = build_detection(
@@ -64,9 +69,3 @@ class NightActivityDetector(ConfiguredDetector):
         if start < end:
             return start <= hour < end
         return hour >= start or hour < end
-
-    @staticmethod
-    def _duration_minutes(points: list[TrackPoint]) -> float:
-        if len(points) < 2:
-            return 0.0
-        return (points[-1].timestamp - points[0].timestamp).total_seconds() / 60.0

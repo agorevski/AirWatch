@@ -259,6 +259,30 @@ async def test_redis_latest_uses_observation_time_and_corrupt_json_raises(
         await store.close()
 
 
+@pytest.mark.parametrize("backend", ["memory", "redis"])
+async def test_get_latest_many_aligns_with_input_and_drops_expired(
+    backend, aircraft_factory, base_time, monkeypatch
+):
+    now = [base_time]
+    store = await _contract_store(backend, monkeypatch, now)
+    try:
+        await store.add_aircraft(aircraft_factory(icao="aaaaaa", timestamp=base_time))
+        now[0] += timedelta(seconds=300)
+        fresh = aircraft_factory(icao="bbbbbb", timestamp=now[0])
+        await store.add_aircraft(fresh)
+        now[0] += timedelta(seconds=301)
+
+        assert await store.get_latest_many([" BBBBBB ", "cccccc", "aaaaaa", "bbbbbb"]) == [
+            fresh,
+            None,
+            None,
+            fresh,
+        ]
+        assert await store.get_latest_many([]) == []
+    finally:
+        await store.close()
+
+
 def test_build_track_store_factory_memory_and_unknown():
     store = build_track_store(RedisConfig(track_ttl_seconds=123), backend="memory")
     assert isinstance(store, InMemoryTrackStore)

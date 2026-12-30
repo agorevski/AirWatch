@@ -8,6 +8,8 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from statistics import fmean, pstdev
+from threading import Lock
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI
@@ -23,6 +25,7 @@ _DAY = 24 * _HOUR
 _GRID = 50  # 0.02 degrees per cell
 _MIN_COVERAGE = 0.8
 _MIN_HISTORY = 3
+_ROUTES_TTL = 300  # seconds; dashboards refresh every minute
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS coverage(hour INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS poll_spans(start INTEGER PRIMARY KEY, stop INTEGER NOT NULL);
@@ -56,6 +59,8 @@ class Insights:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(_SCHEMA)
         self._pruned: int | None = None
+        self._routes_lock = Lock()
+        self._routes: tuple[int, float, list[dict[str, Any]]] | None = None
 
     def record(
         self, aircraft: list[Aircraft], detections: list[Detection], geofences: list[Geofence]
@@ -125,7 +130,22 @@ class Insights:
         with closing(sqlite3.connect(self.path)) as db:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
-            return _report(db, int(utcnow().timestamp()), self.poll_seconds)
+            now = int(utcnow().timestamp())
+            report = _report(db, now, self.poll_seconds)
+            report["routes"] = self._cached_routes(db, now - now % _DAY)
+            return report
+
+    def _cached_routes(self, db: sqlite3.Connection, day: int) -> list[dict[str, Any]]:
+        """Reuse the slowest query briefly; concurrent callers wait for one computation.
+
+        The day fixes the query window, and pruning only removes rows outside it.
+        """
+        with self._routes_lock:
+            cached = self._routes
+            if cached is None or cached[0] != day or monotonic() >= cached[1]:
+                routes = _routes(db, day)
+                cached = self._routes = (day, monotonic() + _ROUTES_TTL, routes)
+            return [dict(route) for route in cached[2]]
 
 
 def _coverage(db: sqlite3.Connection, start: int, now: int) -> dict[int, list[tuple[int, int]]]:
@@ -227,6 +247,19 @@ def _narrative(
     return " ".join(sentences)
 
 
+def _routes(db: sqlite3.Connection, day: int) -> list[dict[str, Any]]:
+    # Legacy routes lack identities; retain them until expiry without inventing evidence.
+    cursor = db.execute(
+        """SELECT y*1.0/? y, x*1.0/? x, lat*1.0/? lat, lon*1.0/? lon, sum(count) count,
+                  count(DISTINCT icao) aircraft, count(DISTINCT day) days
+           FROM crossings WHERE day BETWEEN ? AND ? GROUP BY y,x,lat,lon
+           HAVING count(DISTINCT icao)>=2 AND count(DISTINCT day)>=2
+           ORDER BY days DESC, aircraft DESC, count DESC, y,x,lat,lon LIMIT 100""",
+        (_GRID, _GRID, _GRID, _GRID, day - 27 * _DAY, day),
+    )
+    return [dict(row) for row in cursor]
+
+
 def _report(db: sqlite3.Connection, now: int, poll_seconds: int) -> dict[str, Any]:
     day, hour = now - now % _DAY, now - now % _HOUR
     start = day - 27 * _DAY
@@ -303,20 +336,6 @@ def _report(db: sqlite3.Connection, now: int, poll_seconds: int) -> dict[str, An
         _GRID,
         day,
     )
-    # Legacy routes lack identities; retain them until expiry without inventing evidence.
-    routes = rows(
-        """SELECT y*1.0/? y, x*1.0/? x, lat*1.0/? lat, lon*1.0/? lon, sum(count) count,
-                  count(DISTINCT icao) aircraft, count(DISTINCT day) days
-           FROM crossings WHERE day BETWEEN ? AND ? GROUP BY y,x,lat,lon
-           HAVING count(DISTINCT icao)>=2 AND count(DISTINCT day)>=2
-           ORDER BY days DESC, aircraft DESC, count DESC, y,x,lat,lon LIMIT 100""",
-        _GRID,
-        _GRID,
-        _GRID,
-        _GRID,
-        start,
-        day,
-    )
     today = {
         "aircraft": daily[-1]["count"] or 0,
         "new": first_seen[0]["total"] if first_seen else 0,
@@ -337,7 +356,6 @@ def _report(db: sqlite3.Connection, now: int, poll_seconds: int) -> dict[str, An
         "zones": zones,
         "detections": detections,
         "heat": heat,
-        "routes": routes,
     }
 
 

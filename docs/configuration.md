@@ -101,7 +101,7 @@ When the repository is unavailable, the engine still runs, but detections/geofen
 | Key | Default | Notes |
 |---|---:|---|
 | `url` | `REDIS_URL` or `redis://localhost:6379/0` | Used when the selected store backend is Redis. |
-| `track_ttl_seconds` | `86400` | Rolling cache TTL for tracks/latest/active keys. |
+| `track_ttl_seconds` | `86400` | Rolling cache TTL for tracks/latest/active keys. Integer, at least 1 second. |
 
 `simulate` forces the memory store. `run --store memory` also avoids Redis.
 
@@ -112,7 +112,7 @@ When the repository is unavailable, the engine still runs, but detections/geofen
 | `same_alert` | `60m` | Suppresses the same `detection_type:icao:geofence` key. |
 | `same_aircraft` | `30m` | Suppresses any further alerts for the same ICAO. |
 
-Durations accept minutes as integers, `m`, or hours as `h` (for example `90`, `90m`, `1.5h`). Values of zero disable that throttle.
+Durations accept minutes as integers, `m`, or hours as `h` (for example `90`, `90m`, `1.5h`). Values of zero disable that throttle. Anything else is rejected during loading.
 
 ## `night_hours`
 
@@ -120,6 +120,10 @@ Durations accept minutes as integers, `m`, or hours as `h` (for example `90`, `9
 |---|---:|---|
 | `start` | `23:00` | Inclusive UTC hour used by `night_activity`. |
 | `end` | `05:00` | Exclusive UTC hour. Windows may cross midnight. |
+
+Quote times (`"23:00"`): YAML reads an unquoted `23:00` as the integer 1380, which is
+rejected. A bare hour such as `23` is also accepted. Only the hour is used for detection;
+minutes are accepted but currently ignored.
 
 If `night_hours` is absent, the loader also checks `detector_options.night_activity.start/end`.
 
@@ -166,7 +170,7 @@ Radius geofences may also use `center: {lat: ..., lon: ...}`.
 
 ## `detectors`
 
-The registry contains eight detectors. With the current factory, a detector is constructed only when its `detectors.<name>` value is true.
+The registry contains eight detectors. With the current factory, a detector is constructed only when its `detectors.<name>` value is true. Native booleans and quoted `true`/`false` are accepted; other values are rejected.
 
 ```yaml
 detectors:
@@ -210,7 +214,7 @@ detectors:
 
 ## `whitelist`
 
-A list of ICAO hex IDs or registrations. Whitelisted detections are not dropped, but their confidence is multiplied by 0.55 and `metadata.whitelisted` is added.
+A list of ICAO hex IDs or registrations; a bare string is rejected. Quote all-digit ICAO IDs so YAML preserves leading zeros. Whitelisted detections are not dropped, but their confidence is multiplied by 0.55 and `metadata.whitelisted` is added.
 
 ```yaml
 whitelist:

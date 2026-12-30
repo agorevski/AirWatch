@@ -16,7 +16,7 @@ from airwatch.detectors import (
     UnknownAircraftDetector,
     build_detectors,
 )
-from airwatch.detectors._common import split_by_observation_gap
+from airwatch.detectors._common import longest_run, split_by_observation_gap
 from airwatch.detectors.base import DetectionContext
 from airwatch.geo import Geofence
 from tests.conftest import assert_detection_fired, make_track, point_at
@@ -429,3 +429,26 @@ def test_night_activity_preserves_window_boundaries_and_nonwrapping_semantics(
     assert NightActivityDetector._is_night_hour(point, ctx)
     ctx.night_start_hour = ctx.night_end_hour = 12
     assert NightActivityDetector._is_night_hour(point, ctx)
+
+
+def test_longest_run_stays_within_segments_and_keeps_earliest_tie(center, base_time):
+    def run(*minutes, altitude_ft=1000):
+        return [
+            point_at(
+                center,
+                bearing=0,
+                distance_miles=0,
+                timestamp=base_time + timedelta(minutes=minute),
+                altitude_ft=altitude_ft,
+            )
+            for minute in minutes
+        ]
+
+    first, tie, trailing = run(0, 5), run(7, 12), run(13, 17)
+    segments = [[*first, *run(6, altitude_ft=9000), *tie], trailing]
+
+    def is_low(point):
+        return point.altitude_ft < 2000
+
+    assert longest_run(segments, is_low) == first
+    assert longest_run([run(0)], is_low) == []

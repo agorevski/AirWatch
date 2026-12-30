@@ -82,7 +82,7 @@ python -m airwatch -c config.example.yaml simulate --cycles 3 --no-maps -v
   docker compose logs --tail=100 postgres
   ```
 
-- Ensure PostGIS is available; `aircraft_tracks` and `geofences` are skipped if PostGIS cannot be enabled.
+- Ensure PostGIS is available. It is required: without it `schema.sql` skips `aircraft_tracks` and `geofences`, and the backend rejects the incomplete schema and runs without any persistence, including `detections`.
 
 ## Discord token or permission errors
 
@@ -110,7 +110,7 @@ python -m airwatch -c config.example.yaml simulate --cycles 3 --no-maps -v
 
 - Use `--no-maps` to disable map rendering.
 - Install optional maps dependencies locally with `pip install -e .[maps]`.
-- In Docker, the image already installs `airwatch[maps]` and native geospatial libraries.
+- In Docker, the image already installs the `maps` dependencies; their wheels bundle the native geospatial libraries.
 - Basemap failures are non-fatal; static lat/lon plots still render without contextily.
 
 ## High aircraft volume or poor performance

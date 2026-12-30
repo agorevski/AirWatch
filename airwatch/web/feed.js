@@ -2,6 +2,8 @@
   'use strict';
 
   const REQUEST_TIMEOUT_MS = 10000;
+  const RETRY_MIN_MS = 5000;
+  const RETRY_MAX_MS = 60000;
   class InvalidResponseError extends Error {}
   class HttpResponseError extends Error {
     constructor(status) {
@@ -51,17 +53,18 @@
 
   function start(render, failed) {
     let refreshMs = 5000;
-    let source, watchdog;
+    let source, watchdog, poll, pollTimer;
+    let retryMs = RETRY_MIN_MS;
 
-    function receive(decoded) {
-      const data = validateState(decoded);
+    function show(data) {
       refreshMs = data.refresh_seconds * 1000;
       render(data);
     }
 
+    // poll stays set between requests; pollTimer is the request timeout or the next poll.
     async function tick() {
-      const controller = new AbortController();
-      const requestTimeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      const controller = poll = new AbortController();
+      pollTimer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
       try {
         const res = await fetch('/api/state', {cache: 'no-store', signal: controller.signal});
         if (!res.ok) throw new HttpResponseError(res.status);
@@ -72,20 +75,32 @@
           if (error.name === 'AbortError') throw error;
           throw new InvalidResponseError();
         }
-        receive(decoded);
+        if (poll === controller) show(validateState(decoded));
       } catch (error) {
-        failed(failureText(error));
+        if (poll === controller) failed(failureText(error));
       } finally {
-        clearTimeout(requestTimeout);
-        setTimeout(tick, refreshMs);
+        if (poll === controller) {
+          clearTimeout(pollTimer);
+          pollTimer = setTimeout(tick, refreshMs);
+        }
       }
     }
 
+    function stopPolling() {
+      clearTimeout(pollTimer);
+      const controller = poll;
+      poll = pollTimer = null;
+      controller?.abort();
+    }
+
     function fallback(error) {
-      if (!source) return;
-      source.close();
+      source?.close();
       source = null;
       clearTimeout(watchdog);
+      setTimeout(connect, retryMs);
+      retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
+      // Retries stay silent while polling, which reports its own failures.
+      if (poll) return;
       failed(failureText(error));
       tick();
     }
@@ -95,25 +110,36 @@
       watchdog = setTimeout(fallback, delay);
     }
 
-    if (!window.EventSource) return tick();
-    try {
-      source = new EventSource('/api/stream');
-    } catch {
-      return tick();
-    }
-    armTimeout(REQUEST_TIMEOUT_MS);
-    source.onerror = fallback;
-    source.onmessage = event => {
-      if (!source) return;
+    function connect() {
+      let stream;
       try {
-        receive(JSON.parse(event.data));
-        armTimeout(refreshMs * 2 + REQUEST_TIMEOUT_MS);
+        stream = source = new EventSource('/api/stream');
       } catch (error) {
-        fallback(error instanceof SyntaxError ? new InvalidResponseError() : error);
+        fallback(error);
+        return;
       }
-    };
-    source.addEventListener('heartbeat', () => {
-      if (source) armTimeout(refreshMs * 2 + REQUEST_TIMEOUT_MS);
-    });
+      armTimeout(REQUEST_TIMEOUT_MS);
+      stream.onerror = () => {
+        if (source === stream) fallback();
+      };
+      stream.onmessage = event => {
+        if (source !== stream) return;
+        try {
+          const data = validateState(JSON.parse(event.data));
+          stopPolling();
+          show(data);
+          retryMs = RETRY_MIN_MS;
+          armTimeout(refreshMs * 2 + REQUEST_TIMEOUT_MS);
+        } catch (error) {
+          fallback(error instanceof SyntaxError ? new InvalidResponseError() : error);
+        }
+      };
+      stream.addEventListener('heartbeat', () => {
+        if (source === stream) armTimeout(refreshMs * 2 + REQUEST_TIMEOUT_MS);
+      });
+    }
+
+    if (window.EventSource) connect();
+    else tick();
   }
 })();

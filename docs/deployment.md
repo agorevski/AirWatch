@@ -57,8 +57,10 @@ The repository also calls `schema.sql` at runtime, so the schema is initialized 
 Schema tables:
 
 - `detections`
-- `aircraft_tracks` when PostGIS is available
-- `geofences` when PostGIS is available
+- `aircraft_tracks`
+- `geofences`
+
+PostGIS is required. Without it `schema.sql` skips `aircraft_tracks` and `geofences`, and the backend rejects the incomplete schema and runs without any persistence, including `detections`.
 
 TimescaleDB hypertable setup is attempted only if the extension exists.
 

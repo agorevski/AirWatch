@@ -227,30 +227,139 @@ def test_map_browser_stream_falls_back_once_and_retains_last_good_state():
         global.fetch = async (url, options) => {
           assert.equal(url, '/api/state');
           assert.ok(options.signal);
-          assert.ok(source.closed);
           polls++;
           return {ok:true, json:async () => polls === 1 ? {...valid, aircraft:null} : valid};
         };
         require(process.argv[1]);
         const updates = [], errors = [];
+        const settle = () => new Promise(setImmediate);
+        const delays = () => [...timers.values()].sort((a, b) => a - b);
+        const fire = ms => {
+          const [fn] = [...timers].find(([, delay]) => delay === ms);
+          timers.delete(fn);
+          return fn();
+        };
         airwatchFeed.start(data => updates.push(data), error => errors.push(error));
+        const first = source;
         source.onmessage({data: JSON.stringify(valid)});
         source.heartbeat();
         assert.equal(polls, 0);
         assert.equal(timers.size, 1);
         source.onmessage({data: '{}'});
         source.onerror();
-        setImmediate(async () => {
+        (async () => {
+          await settle();
           assert.equal(polls, 1);
           assert.deepEqual(updates, [valid]);
           assert.deepEqual(errors, ['invalid response', 'invalid response']);
-          assert.deepEqual([...timers.values()], [3000]);
-          await [...timers.keys()][0]();
+          assert.deepEqual(delays(), [3000, 5000]);
+          await fire(3000);
           assert.equal(updates.length, 2);
-        });
+
+          assert.ok(first.closed);
+          // Failed retries back off to a cap without adding poll loops or status noise.
+          for (const [delay, next] of [[5000, 10000], [10000, 20000], [20000, 40000],
+                                       [40000, 60000], [60000, 60000]]) {
+            fire(delay);
+            source.onerror();
+            source.onerror();
+            await settle();
+            assert.deepEqual(delays(), [3000, next]);
+          }
+          assert.equal(polls, 2);
+          assert.equal(errors.length, 2);
+
+          // A silent stream times out while polling continues.
+          fire(60000);
+          assert.deepEqual(delays(), [3000, 10000]);
+          fire(10000);
+          assert.ok(source.closed);
+          assert.deepEqual(delays(), [3000, 60000]);
+
+          // A recovered stream wins over a poll that is still in flight.
+          fire(60000);
+          let respond, signal;
+          global.fetch = (url, options) => {
+            signal = options.signal;
+            return new Promise(resolve => { respond = resolve; });
+          };
+          const pending = fire(3000);
+          const newer = {...valid, now: new Date(Date.now() + 1000).toISOString()};
+          source.onmessage({data: JSON.stringify(newer)});
+          assert.ok(signal.aborted);
+          respond({ok: true, json: async () => valid});
+          await pending;
+          assert.deepEqual(updates.slice(2), [newer]);
+          assert.equal(errors.length, 2);
+          assert.deepEqual(delays(), [16000]);
+
+          // Events from a replaced stream are ignored.
+          first.onmessage({data: JSON.stringify(valid)});
+          first.onerror();
+          assert.ok(!source.closed);
+          assert.equal(updates.length, 3);
+
+          // Delivery reset the backoff, and a new failure resumes a single poll loop.
+          source.onerror();
+          assert.deepEqual(delays(), [5000, 10000]);
+          assert.equal(errors.at(-1), 'disconnected');
+        })().catch(error => { console.error(error); process.exit(1); });
         """,
             str(feed),
         ],
         check=True,
         timeout=10,
     )
+
+
+@pytest.mark.asyncio
+async def test_map_compresses_snapshots_but_streams_events_unbuffered():
+    config, engine = await _engine_with_aircraft()
+    try:
+        app = create_map_app(engine, config)
+        response = TestClient(app).get("/api/state", headers={"Accept-Encoding": "gzip"})
+        assert response.headers["content-encoding"] == "gzip"
+        assert response.json()["aircraft"]
+
+        sent: asyncio.Queue = asyncio.Queue()
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/api/stream",
+            "raw_path": b"/api/stream",
+            "root_path": "",
+            "query_string": b"",
+            "headers": [(b"accept-encoding", b"gzip")],
+        }
+        task = asyncio.create_task(app(scope, asyncio.Event().wait, sent.put))
+        try:
+            start = await asyncio.wait_for(sent.get(), 5)
+            body = await asyncio.wait_for(sent.get(), 5)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assert b"content-encoding" not in dict(start["headers"])
+        assert body["more_body"]
+        assert json.loads(body["body"].removeprefix(b"data: "))["aircraft"]
+    finally:
+        await engine.close()
+
+
+@pytest.mark.asyncio
+async def test_map_state_reads_latest_aircraft_in_one_batch(monkeypatch):
+    config, engine = await _engine_with_aircraft()
+    try:
+        active = await engine.store.list_active(within_seconds=300)
+        known = await engine.store.get_latest(active[0])
+        batch = AsyncMock(return_value=[None, known])
+        monkeypatch.setattr(engine.store, "list_active", AsyncMock(return_value=["gone", known.icao]))
+        monkeypatch.setattr(engine.store, "get_latest_many", batch)
+        monkeypatch.setattr(engine.store, "get_latest", AsyncMock(side_effect=AssertionError))
+        state = TestClient(create_map_app(engine, config)).get("/api/state").json()
+        batch.assert_awaited_once_with(["gone", known.icao])
+        assert [ac["icao"] for ac in state["aircraft"]] == [known.icao]
+    finally:
+        await engine.close()

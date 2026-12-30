@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import asyncio
+from datetime import UTC, datetime, timedelta
 from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -9,6 +10,7 @@ import pytest
 
 from airwatch.config import config_from_dict
 from airwatch.notifications import (
+    AlertSuppressor,
     BotServices,
     CommandUnavailable,
     ConsoleNotifier,
@@ -17,6 +19,7 @@ from airwatch.notifications import (
     build_daily_digest,
     build_notifier,
 )
+from airwatch.notifications.digest import MAX_DIGEST_CHARS
 from airwatch.notifications.discord_bot import _execute_command, _invoke_first, _reply
 from tests.conftest import make_detection
 
@@ -47,7 +50,7 @@ def test_build_daily_digest_includes_expected_sections(base_time):
     assert "Most active aircraft: **ABC123**" in digest
     assert "Longest loiter/hover: **ABC123**" in digest
     assert "Most repeated passes: **ABC123** (4 passes" in digest
-    assert "New aircraft observed: DEF456" in digest
+    assert "New aircraft observed: **1** (DEF456)" in digest
     assert "Track Summary" in digest
     assert "Active Tracks: 7" in digest
 
@@ -286,3 +289,77 @@ async def test_reply_truncates_followup_to_1900_characters():
     interaction = _fake_interaction()
     await _reply(interaction, "x" * 2000)
     interaction.followup.send.assert_awaited_once_with("x" * 1900)
+
+
+def test_digest_with_many_new_aircraft_shows_count_and_sample():
+    digest = build_daily_digest([], {"new_aircraft": [f"a{i:05x}" for i in range(230)]})
+    assert "New aircraft observed: **230** (A00000, " in digest
+    assert "+220 more)" in digest
+    assert "A000E5" not in digest
+
+
+def test_digest_stays_within_discord_limit_with_oversized_names(base_time):
+    digest = build_daily_digest([make_detection("hover", "abc123", "x" * 5000, first_seen=base_time)])
+    assert len(digest) == MAX_DIGEST_CHARS < 2000
+
+
+def _configured_discord(suppressor=None):
+    config = config_from_dict(
+        {"discord": {"enabled": True, "bot_token": "token", "channel_id": "123"}}
+    )
+    return DiscordNotifier(config.discord, suppressor=suppressor)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [lambda suppressor: ConsoleNotifier(suppressor, stream=StringIO()), _configured_discord],
+)
+def test_wants_follows_suppressor_without_changing_it(build):
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    suppressor = AlertSuppressor(60, 30, clock=lambda: now)
+    notifier = build(suppressor)
+    detection = make_detection()
+
+    assert notifier.wants(detection) is notifier.wants(detection) is True
+    suppressor.record(detection)
+    assert notifier.wants(detection) is False
+
+    now += timedelta(hours=2)
+    before = dict(suppressor._by_key), dict(suppressor._by_icao)
+    assert notifier.wants(detection) is True
+    assert (suppressor._by_key, suppressor._by_icao) == before
+    assert build(None).wants(detection) is True
+
+
+def test_unconfigured_discord_does_not_want_images():
+    notifier = DiscordNotifier(config_from_dict({"discord": {"enabled": False}}).discord)
+    assert notifier.wants(make_detection()) is False
+
+
+async def test_discord_runner_failure_is_logged_once_before_close(caplog):
+    notifier = _configured_discord()
+    notifier._bot = Mock(
+        start=AsyncMock(side_effect=RuntimeError("bad token")),
+        is_closed=Mock(return_value=False),
+        close=AsyncMock(),
+    )
+    await notifier.start()
+    await asyncio.sleep(0)
+    assert caplog.text.count("Discord bot stopped with an error") == 1
+    assert "bad token" in caplog.text
+
+    await notifier.close()
+    assert len([r for r in caplog.records if r.levelname == "ERROR"]) == 1
+
+
+async def test_discord_runner_cancellation_is_silent_and_does_not_escape_close(caplog):
+    notifier = _configured_discord()
+    notifier._bot = Mock(
+        start=lambda token: asyncio.Event().wait(),
+        is_closed=Mock(return_value=True),
+    )
+    await notifier.start()
+    notifier._runner.cancel()
+    await notifier.close()
+    assert notifier._runner.cancelled()
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]

@@ -20,6 +20,7 @@ from .geo import Geofence
 
 _ENV_PATTERN = re.compile(r"\$\{([A-Z0-9_]+)\}")
 _INTEGER_PATTERN = re.compile(r"[+-]?\d+")
+_TIME_PATTERN = re.compile(r"(\d{1,2})(?::(\d{1,2})(?::00)?)?")
 
 
 class ConfigError(ValueError):
@@ -112,13 +113,19 @@ def _expand_env(value: Any) -> Any:
     return value
 
 
-def _parse_time(value: str | None, default: time) -> time:
-    if not value:
+def _parse_time(value: Any, field_name: str, default: time) -> time:
+    if value is None or value == "":
         return default
-    parts = str(value).split(":")
-    hh = int(parts[0])
-    mm = int(parts[1]) if len(parts) > 1 else 0
-    return time(hour=hh, minute=mm)
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 60:
+        # YAML 1.1 reads an unquoted 23:00 as the base-60 integer 1380.
+        raise ConfigError(f'{field_name} must be a quoted "HH:MM" time, for example "23:00"')
+    match = None if isinstance(value, bool) else _TIME_PATTERN.fullmatch(str(value).strip())
+    if match is None:
+        raise ConfigError(f'{field_name} must be a time in "HH:MM" format')
+    try:
+        return time(hour=int(match[1]), minute=int(match[2] or 0))
+    except ValueError as error:
+        raise ConfigError(f"{field_name} must be between 00:00 and 23:59") from error
 
 
 @dataclass(slots=True)
@@ -233,6 +240,18 @@ def _geofences_from_raw(raw: Any) -> list[Geofence]:
     return fences
 
 
+def _whitelist_from_raw(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ConfigError("whitelist must be a list")
+    for index, item in enumerate(raw):
+        # All-digit ICAO addresses may arrive as YAML integers.
+        if isinstance(item, bool) or not isinstance(item, (str, int)):
+            raise ConfigError(f"whitelist[{index}] must be an ICAO hex ID or registration")
+    return [str(item).strip().lower() for item in raw]
+
+
 def load_config(path: str | os.PathLike[str]) -> AirWatchConfig:
     """Load and validate an AirWatch config from a YAML file."""
     with open(path, encoding="utf-8") as fh:
@@ -279,22 +298,28 @@ def config_from_dict(raw: dict[str, Any]) -> AirWatchConfig:
     redis_raw = _mapping(raw.get("redis"), "redis")
     redis = RedisConfig(
         url=_resolve_secret(redis_raw.get("url"), "REDIS_URL") or "redis://localhost:6379/0",
-        track_ttl_seconds=int(redis_raw.get("track_ttl_seconds", 24 * 3600)),
+        track_ttl_seconds=_bounded_integer(
+            redis_raw.get("track_ttl_seconds"), "redis.track_ttl_seconds", 24 * 3600, 1
+        ),
     )
 
     sup_raw = _mapping(raw.get("suppression"), "suppression")
     suppression = SuppressionConfig(
-        same_alert_minutes=int(_minutes(sup_raw.get("same_alert"), 60)),
-        same_aircraft_minutes=int(_minutes(sup_raw.get("same_aircraft"), 30)),
+        same_alert_minutes=_minutes(sup_raw.get("same_alert"), "suppression.same_alert", 60),
+        same_aircraft_minutes=_minutes(
+            sup_raw.get("same_aircraft"), "suppression.same_aircraft", 30
+        ),
     )
 
     detector_options = _mapping(raw.get("detector_options"), "detector_options")
-    night_raw = _mapping(raw.get("night_hours"), "night_hours")
+    night_field = "night_hours"
+    night_raw = _mapping(raw.get(night_field), night_field)
     if not night_raw:
-        night_raw = _mapping(detector_options.get("night_activity"), "detector_options.night_activity")
+        night_field = "detector_options.night_activity"
+        night_raw = _mapping(detector_options.get("night_activity"), night_field)
     night = NightHours(
-        start=_parse_time(night_raw.get("start") if night_raw else None, time(23, 0)),
-        end=_parse_time(night_raw.get("end") if night_raw else None, time(5, 0)),
+        start=_parse_time(night_raw.get("start"), f"{night_field}.start", time(23, 0)),
+        end=_parse_time(night_raw.get("end"), f"{night_field}.end", time(5, 0)),
     )
 
     api_raw = _mapping(raw.get("api"), "api")
@@ -309,7 +334,10 @@ def config_from_dict(raw: dict[str, Any]) -> AirWatchConfig:
             map_raw.get("refresh_seconds"), "map.refresh_seconds", 5, 1
         ),
     )
-    detectors = _mapping(raw.get("detectors"), "detectors")
+    detectors = {
+        name: _boolean(value, f"detectors.{name}", False)
+        for name, value in _mapping(raw.get("detectors"), "detectors").items()
+    }
     enrichment = _mapping(raw.get("enrichment"), "enrichment")
 
     return AirWatchConfig(
@@ -322,7 +350,7 @@ def config_from_dict(raw: dict[str, Any]) -> AirWatchConfig:
         geofences=_geofences_from_raw(raw.get("geofences")),
         detectors=detectors,
         detector_options=detector_options,
-        whitelist=[str(x).strip().lower() for x in (raw.get("whitelist") or [])],
+        whitelist=_whitelist_from_raw(raw.get("whitelist")),
         enrichment=enrichment,
         api_host=_nonblank_string(api_raw.get("host"), "api.host", "0.0.0.0"),
         api_port=_bounded_integer(api_raw.get("port"), "api.port", 8000, 1, 65535),
@@ -342,13 +370,18 @@ def _resolve_secret(value: Any, env_var: str) -> str:
     return str(value)
 
 
-def _minutes(value: Any, default: int) -> int:
-    """Parse a duration like ``60m`` / ``30m`` / ``90`` into integer minutes."""
+def _minutes(value: Any, field_name: str, default: int) -> int:
+    """Parse a duration like ``60m`` / ``1.5h`` / ``90`` into integer minutes."""
     if value is None:
         return default
     s = str(value).strip().lower()
-    if s.endswith("m"):
-        return int(s[:-1])
-    if s.endswith("h"):
-        return int(float(s[:-1]) * 60)
-    return int(s)
+    try:
+        if s.endswith("m"):
+            return int(s[:-1])
+        if s.endswith("h"):
+            return int(float(s[:-1]) * 60)
+        return int(s)
+    except (ValueError, OverflowError) as error:
+        raise ConfigError(
+            f"{field_name} must be a duration in minutes or hours, for example 90, 90m or 1.5h"
+        ) from error

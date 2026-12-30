@@ -95,18 +95,23 @@ class DiscordNotifier(Notifier):
             return
         self._ready = asyncio.Event()
         self._runner = asyncio.create_task(self._bot.start(self.config.bot_token))
+        self._runner.add_done_callback(_log_runner_failure)
         await asyncio.sleep(0)
 
     async def close(self) -> None:
         if self._bot and not self._bot.is_closed():
             await self._bot.close()
         if self._runner:
-            try:
-                await asyncio.wait_for(self._runner, timeout=10)
-            except TimeoutError:
+            # wait() does not re-raise: _log_runner_failure already reports errors.
+            _, pending = await asyncio.wait({self._runner}, timeout=10)
+            if pending:
                 self._runner.cancel()
-            except Exception:
-                logger.exception("Discord bot runner exited with an error")
+                await asyncio.wait(pending, timeout=1)
+
+    def wants(self, detection: Detection) -> bool:
+        if not self._configured or not self.config.channel_id:
+            return False
+        return self.suppressor is None or not self.suppressor.is_suppressed(detection)
 
     async def send_detection(self, detection: Detection, image_png: bytes | None = None) -> bool:
         if self.suppressor and not self.suppressor.should_send(detection):
@@ -322,6 +327,14 @@ class DiscordNotifier(Notifier):
             "Watchlist update",
             aircraft_id,
         )
+
+
+def _log_runner_failure(runner: asyncio.Task[None]) -> None:
+    if runner.cancelled():
+        return
+    error = runner.exception()
+    if error is not None:
+        logger.error("Discord bot stopped with an error", exc_info=error)
 
 
 async def _maybe_await(value: MaybeAwaitable) -> Any:

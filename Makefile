@@ -10,7 +10,7 @@ install:
 	$(PIP) install -e ".[dev,maps]"
 
 test:
-	$(PYTHON) -m pytest
+	$(PYTHON) -m pytest tests scripts/test_map_ops.py
 
 lint:
 	$(PYTHON) -m ruff check .

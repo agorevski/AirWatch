@@ -46,14 +46,14 @@ The track store reconstructs recent per-aircraft tracks for detectors:
 4. Skip geofences the track never touches.
 5. Run every enabled detector for each `(track, geofence)` pair.
 6. Persist and notify detections.
-7. Prune expired cache entries.
-8. Send the daily digest when due.
+7. Prune expired cache entries, at most hourly (a failed prune is logged and retried after five minutes).
+8. Send the daily digest when due. An unsent digest keeps its contents and is retried no more than every 15 minutes.
 
 The loop interval is `provider.poll_interval_seconds`, defaulting to 30 seconds and clamped to at least one second.
 
 ### Notification engine
 
-Notifiers implement `send_detection()` and optional `send_digest()`:
+Notifiers implement `send_detection()` and optional `wants()` and `send_digest()`. Every detection is persisted and passed to `send_detection()`, which decides whether to send it; `wants()` is a side-effect-free hint that lets the engine skip rendering maps for alerts that would be suppressed.
 
 - `ConsoleNotifier` prints alerts and saves PNG snapshots under `snapshots/` when map rendering produced an image.
 - `DiscordNotifier` builds Discord embeds, sends optional PNG attachments, registers slash commands, and sends digest text.

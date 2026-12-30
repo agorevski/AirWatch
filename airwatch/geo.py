@@ -14,9 +14,6 @@ from dataclasses import dataclass, field
 from .models import is_finite_number
 
 EARTH_RADIUS_MILES = 3958.7613
-EARTH_RADIUS_KM = 6371.0088
-MILES_PER_KM = 0.621371
-FEET_PER_MILE = 5280.0
 
 
 def haversine_miles(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -31,10 +28,6 @@ def haversine_miles(lat1: float, lon1: float, lat2: float, lon2: float) -> float
     )
     c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
     return EARTH_RADIUS_MILES * c
-
-
-def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    return haversine_miles(lat1, lon1, lat2, lon2) / MILES_PER_KM
 
 
 def bearing_degrees(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -176,16 +169,6 @@ class Geofence:
             assert self.radius_miles is not None
             return haversine_miles(self.center_lat, self.center_lon, lat, lon) <= self.radius_miles
         return point_in_polygon(lat, lon, self.polygon)
-
-    def distance_from_center_miles(self, lat: float, lon: float) -> float | None:
-        if self.center_lat is None or self.center_lon is None:
-            c = self.centroid()
-            if c is None:
-                return None
-            clat, clon = c
-        else:
-            clat, clon = self.center_lat, self.center_lon
-        return haversine_miles(clat, clon, lat, lon)
 
     def centroid(self) -> tuple[float, float] | None:
         if self.center_lat is not None and self.center_lon is not None:

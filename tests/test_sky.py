@@ -160,3 +160,32 @@ def test_profile_follow_replay_and_private_notes(sky):
             url.startswith("http://testserver/") and "private" not in url for url in requests
         )
         browser.close()
+
+
+def test_stalled_request_times_out_and_can_be_retried():
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        page.set_default_timeout(5000)
+        page.clock.install()
+        page.set_content("""
+            <button id="fit"></button><aside id="panel">
+            <button aria-controls="sky">My Sky</button><section id="sky"></section></aside>""")
+        page.evaluate("""() => {
+            window.fetch = (url, {signal}) => new Promise((_, reject) =>
+                signal.addEventListener('abort', () => reject(signal.reason)));
+        }""")
+        page.add_script_tag(path=Path("airwatch/web/sky.js"))
+        page.evaluate("initSky({on(){}})")
+        page.get_by_text("My Sky").click()
+        content = page.locator("#sky-collection")
+        assert content.inner_text() == "Loading…"
+        page.clock.run_for(15000)
+        assert "History unavailable." in content.inner_text()
+        page.evaluate("window.fetch = async () => ({ok: true, json: async () => ({enabled: false})})")
+        content.get_by_text("Retry").click()
+        content.get_by_text("History is disabled", exact=False).wait_for()
+        page.clock.run_for(15000)
+        assert "History is disabled" in content.inner_text()
+        browser.close()

@@ -10,12 +10,22 @@ from typing import Any
 
 from ..models import Detection, utcnow
 
+#: Discord rejects messages over 2,000 characters.
+MAX_DIGEST_CHARS = 1900
+_NEW_AIRCRAFT_SAMPLE = 10
+_NEW_AIRCRAFT_KEYS = ("new_aircraft", "new_aircraft_observed", "new_icao", "new_icaos")
+
 
 def build_daily_digest(
     detections: list[Detection],
     tracks_summary: dict[str, Any] | None = None,
 ) -> str:
-    """Build a digest whose repeated-pass counts require valid detector evidence."""
+    """Build a digest whose repeated-pass counts require valid detector evidence.
+
+    ``tracks_summary["new_aircraft_count"]`` may give the total when
+    ``new_aircraft`` lists only some of them. The result never exceeds
+    :data:`MAX_DIGEST_CHARS`.
+    """
     tracks_summary = tracks_summary or {}
     counts = Counter(d.icao for d in detections)
     total = len(detections)
@@ -59,16 +69,21 @@ def build_daily_digest(
         lines.append("- Most repeated passes: none")
 
     new_aircraft = _new_aircraft(detections, tracks_summary)
-    if new_aircraft:
-        rendered = ", ".join(icao.upper() for icao in sorted(new_aircraft))
-        lines.append(f"- New aircraft observed: {rendered}")
+    new_count = max(len(new_aircraft), tracks_summary.get("new_aircraft_count", 0))
+    if new_count:
+        sample = [icao.upper() for icao in sorted(new_aircraft)[:_NEW_AIRCRAFT_SAMPLE]]
+        if sample and new_count > len(sample):
+            sample.append(f"+{new_count - len(sample)} more")
+        suffix = f" ({', '.join(sample)})" if sample else ""
+        lines.append(f"- New aircraft observed: **{new_count}**{suffix}")
     else:
         lines.append("- New aircraft observed: none")
 
     if tracks_summary:
         lines.extend(_tracks_summary_lines(tracks_summary))
 
-    return "\n".join(lines)
+    text = "\n".join(lines)
+    return text if len(text) <= MAX_DIGEST_CHARS else f"{text[: MAX_DIGEST_CHARS - 1]}…"
 
 
 @dataclass(slots=True)
@@ -144,7 +159,7 @@ def _new_aircraft(
     detections: list[Detection],
     tracks_summary: dict[str, Any],
 ) -> set[str]:
-    for key in ("new_aircraft", "new_aircraft_observed", "new_icao", "new_icaos"):
+    for key in _NEW_AIRCRAFT_KEYS:
         value = tracks_summary.get(key)
         if value:
             return {str(item).lower() for item in _as_iterable(value)}
@@ -159,7 +174,7 @@ def _new_aircraft(
 def _tracks_summary_lines(summary: dict[str, Any]) -> list[str]:
     lines = ["", "### Track Summary"]
     for key in sorted(summary):
-        if key in {"new_aircraft", "new_aircraft_observed", "new_icao", "new_icaos"}:
+        if key in {*_NEW_AIRCRAFT_KEYS, "new_aircraft_count"}:
             continue
         lines.append(f"- {key.replace('_', ' ').title()}: {summary[key]}")
     return lines if len(lines) > 2 else []

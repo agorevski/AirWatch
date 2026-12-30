@@ -16,6 +16,14 @@ from ..models import Detection
 class Notifier(abc.ABC):
     """Delivers detection alerts to an output channel."""
 
+    def wants(self, detection: Detection) -> bool:
+        """Cheap hint: would an image for this alert be used right now?
+
+        Must have no side effects. :meth:`send_detection` stays authoritative
+        and is called whatever this returns.
+        """
+        return True
+
     @abc.abstractmethod
     async def send_detection(self, detection: Detection, image_png: bytes | None = None) -> bool:
         """Deliver an alert. Returns True if actually sent (not suppressed)."""
@@ -33,6 +41,9 @@ class NullNotifier(Notifier):
 
     def __init__(self) -> None:
         self.sent: list[Detection] = []
+
+    def wants(self, detection: Detection) -> bool:
+        return False
 
     async def send_detection(self, detection: Detection, image_png: bytes | None = None) -> bool:
         self.sent.append(detection)

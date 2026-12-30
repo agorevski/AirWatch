@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
-from ..models import Detection, TrackPoint, clamp_confidence
-from ._common import ConfiguredDetector, build_detection, split_by_observation_gap
+from ..models import Detection, clamp_confidence
+from ._common import (
+    ConfiguredDetector,
+    build_detection,
+    duration_minutes,
+    longest_run,
+    split_by_observation_gap,
+)
 from .base import DetectionContext
 
 
@@ -21,12 +27,11 @@ class LongDwellDetector(ConfiguredDetector):
             return []
 
         gap_limit = self._opt(ctx, "max_observation_gap_seconds", None)
-        best: list[TrackPoint] = []
-        for segment in split_by_observation_gap(ctx.track.points, gap_limit):
-            candidate = self._longest_inside_run(segment, ctx)
-            if self._duration_minutes(candidate) > self._duration_minutes(best):
-                best = candidate
-        dwell_minutes = self._duration_minutes(best)
+        best = longest_run(
+            split_by_observation_gap(ctx.track.points, gap_limit),
+            lambda point: ctx.geofence.contains(point.latitude, point.longitude),
+        )
+        dwell_minutes = duration_minutes(best)
         exceeded = [threshold for threshold in thresholds if dwell_minutes >= threshold]
         if not exceeded:
             return []
@@ -51,26 +56,3 @@ class LongDwellDetector(ConfiguredDetector):
             points=best,
         )
         return [detection] if detection else []
-
-    @staticmethod
-    def _duration_minutes(points: list[TrackPoint]) -> float:
-        if len(points) < 2:
-            return 0.0
-        return (points[-1].timestamp - points[0].timestamp).total_seconds() / 60.0
-
-    @staticmethod
-    def _longest_inside_run(
-        points: list[TrackPoint], ctx: DetectionContext
-    ) -> list[TrackPoint]:
-        best: list[TrackPoint] = []
-        current: list[TrackPoint] = []
-        for point in points:
-            if ctx.geofence.contains(point.latitude, point.longitude):
-                current.append(point)
-                continue
-            if LongDwellDetector._duration_minutes(current) > LongDwellDetector._duration_minutes(best):
-                best = current
-            current = []
-        if LongDwellDetector._duration_minutes(current) > LongDwellDetector._duration_minutes(best):
-            best = current
-        return best

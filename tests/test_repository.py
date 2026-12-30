@@ -106,3 +106,26 @@ async def test_init_schema_propagates_readiness_query_database_error():
         await repository.init_schema()
 
     assert exc_info.value is database_error
+
+
+async def test_schema_index_matches_recent_detections_order_and_drops_superseded():
+    connection = FakeConnection(_readiness())
+    await Repository(FakePool(connection)).init_schema()
+    schema = " ".join(connection.events[0][1].split())
+
+    class RecordingPool:
+        sql = ""
+
+        async def fetch(self, sql, *args):
+            self.sql = " ".join(sql.split())
+            return []
+
+    pool = RecordingPool()
+    await Repository(pool).get_detections()
+    order = pool.sql.split("ORDER BY ")[1].split(" LIMIT")[0]
+
+    create = f"CREATE INDEX IF NOT EXISTS detections_last_seen_id_idx ON detections ({order});"
+    assert create in schema
+    for name in ("detections_last_seen_idx", "detections_aircraft_icao_idx"):
+        assert f"INDEX IF NOT EXISTS {name} " not in schema
+        assert schema.index(f"DROP INDEX IF EXISTS {name};") > schema.index(create)

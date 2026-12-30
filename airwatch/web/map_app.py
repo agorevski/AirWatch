@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 
 from airwatch import __version__
@@ -37,8 +38,8 @@ async def _collect_state(engine: DetectionEngine, config: AirWatchConfig) -> dic
     fences = engine.geofences
 
     aircraft: list[dict[str, Any]] = []
-    for icao in await store.list_active(within_seconds=300):
-        ac = await store.get_latest(icao)
+    active = await store.list_active(within_seconds=300)
+    for ac in await store.get_latest_many(active):
         if ac is None or not ac.has_position:
             continue
         assert ac.latitude is not None
@@ -122,6 +123,8 @@ def create_map_app(engine: DetectionEngine, config: AirWatchConfig) -> FastAPI:
     from .weather import register_weather
 
     app = FastAPI(title="AirWatch Map", version=__version__)
+    # Starlette 0.46+ passes text/event-stream through; older versions would buffer /api/stream.
+    app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5)
     app.state.engine = engine
     app.state.config = config
     register_tracks(app, engine)

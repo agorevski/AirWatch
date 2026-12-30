@@ -57,6 +57,8 @@ async def build_engine(
         detectors = build_detectors(config.detectors, config.detector_options)
 
         enrichment = _build_enrichment(config)
+        if enrichment is not None and hasattr(enrichment, "close"):
+            resources.push_async_callback(enrichment.close)
 
         repository = await _build_repository(config)
         if repository is not None and hasattr(repository, "close"):
@@ -94,6 +96,7 @@ async def build_engine(
             enrichment=enrichment,
             map_renderer=map_renderer,
         )
+        services.create_geofence = _geofence_creator(config, repository, engine)
         # Give slash commands that list detections access to the live in-process
         # buffer when no database is configured.
         if repository is None:
@@ -131,16 +134,6 @@ def _build_bot_services(config: AirWatchConfig, store, repository) -> BotService
             return await repository.get_detections(limit=limit, detection_type=detection_type)
         return []
 
-    async def create_geofence(name: str, lat: float, lon: float, radius_miles: float):
-        fence = Geofence(name=name, center_lat=lat, center_lon=lon, radius_miles=radius_miles)
-        config.geofences.append(fence)
-        if repository is not None and hasattr(repository, "add_geofence"):
-            try:
-                await repository.add_geofence(fence)
-            except Exception:
-                logger.warning("failed to persist geofence", exc_info=True)
-        return fence.to_dict()
-
     async def add_watchlist(identifier: str):
         ident = (identifier or "").strip().lower()
         if ident and ident not in config.whitelist:
@@ -155,9 +148,23 @@ def _build_bot_services(config: AirWatchConfig, store, repository) -> BotService
         find_aircraft=find_aircraft,
         list_nearby=list_nearby,
         list_detections=list_detections,
-        create_geofence=create_geofence,
         add_watchlist=add_watchlist,
     )
+
+
+def _geofence_creator(config: AirWatchConfig, repository, engine: DetectionEngine):
+    async def create_geofence(name: str, lat: float, lon: float, radius_miles: float):
+        fence = Geofence(name=name, center_lat=lat, center_lon=lon, radius_miles=radius_miles)
+        config.geofences.append(fence)
+        engine.add_geofence(fence)
+        if repository is not None and hasattr(repository, "add_geofence"):
+            try:
+                await repository.add_geofence(fence)
+            except Exception:
+                logger.warning("failed to persist geofence", exc_info=True)
+        return fence.to_dict()
+
+    return create_geofence
 
 
 def _detections_from_engine(engine: DetectionEngine):

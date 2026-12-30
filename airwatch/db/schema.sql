@@ -48,9 +48,13 @@ CREATE TABLE IF NOT EXISTS detections (
 ALTER TABLE detections ADD COLUMN IF NOT EXISTS write_key bytea;
 CREATE UNIQUE INDEX IF NOT EXISTS detections_write_key_idx ON detections (write_key);
 CREATE INDEX IF NOT EXISTS detections_detection_type_idx ON detections (detection_type);
-CREATE INDEX IF NOT EXISTS detections_aircraft_icao_idx ON detections (aircraft_icao);
-CREATE INDEX IF NOT EXISTS detections_last_seen_idx ON detections (last_seen);
+-- Matches the ORDER BY in Repository.get_detections.
+CREATE INDEX IF NOT EXISTS detections_last_seen_id_idx
+    ON detections (last_seen DESC NULLS LAST, id DESC);
 CREATE INDEX IF NOT EXISTS detections_icao_last_seen_idx ON detections (aircraft_icao, last_seen DESC);
+-- Superseded by the two indexes above; present in databases created by older versions.
+DROP INDEX IF EXISTS detections_last_seen_idx;
+DROP INDEX IF EXISTS detections_aircraft_icao_idx;
 
 DO $$
 BEGIN

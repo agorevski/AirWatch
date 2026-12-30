@@ -47,10 +47,6 @@ class Repository:
         """Close the connection pool."""
         await self._pool.close()
 
-    async def insert_track(self, aircraft: Aircraft) -> None:
-        """Insert one aircraft track point."""
-        await self._pool.execute(_INSERT_TRACK_SQL, *_aircraft_params(aircraft))
-
     async def insert_tracks(self, aircraft: Sequence[Aircraft]) -> None:
         """Insert aircraft track points in a batch."""
         if not aircraft:
@@ -220,18 +216,6 @@ class Repository:
         """Delete a geofence by id."""
         status = await self._pool.execute("DELETE FROM geofences WHERE id = $1", geofence_id)
         return status.endswith(" 1")
-
-    async def get_geofence(self, geofence_id: int) -> Geofence | None:
-        """Return one geofence by id."""
-        row = await self._pool.fetchrow(
-            """
-            SELECT id, name, kind, center_lat, center_lon, radius_miles, polygon
-            FROM geofences
-            WHERE id = $1
-            """,
-            geofence_id,
-        )
-        return _geofence_from_row(row) if row else None
 
 
 _INSERT_TRACK_SQL = """

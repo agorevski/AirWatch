@@ -212,7 +212,7 @@ Create and activate a Python 3.13 virtual environment. On POSIX shells:
 python3.13 -m venv .venv
 . .venv/bin/activate
 python -m pip install -e ".[dev]"
-python -m pytest
+python -m pytest tests scripts/test_map_ops.py
 python -m ruff check .
 python -m mypy airwatch
 python scripts/verify_artifact.py
@@ -234,6 +234,9 @@ The artifact check builds a fresh wheel, confirms that `schema.sql` and the web
 HTML are present, installs it with runtime dependencies into a temporary virtual
 environment, and verifies the installed import, resources, and `version` CLI
 outside the source checkout. It does not publish the wheel.
+
+`scripts/test_map_ops.py` covers the Linux map service tooling and needs a POSIX
+system, so the PowerShell commands omit it.
 
 The Makefile equivalents are:
 

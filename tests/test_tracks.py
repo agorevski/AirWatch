@@ -129,3 +129,48 @@ async def test_simulation_clock_only_advances_unpinned_window(history):
 def test_invalid_windows_rejected(history, params):
     _, client = history
     assert client.get("/api/tracks/abc123", params=params).status_code == 422
+
+
+def test_live_replay_pauses_while_hidden_and_refreshes_when_visible():
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        page.clock.install()
+        page.set_content('<div id="replay" hidden></div>')
+        page.evaluate("""() => {
+            window.requests = 0;
+            window.fetch = async () => {
+                requests++;
+                return {ok: true, json: async () => ({
+                    end: new Date().toISOString(), points: [], detections: [], partial: false})};
+            };
+            const layer = {addTo() { return layer; }, clearLayers() {}, remove() {}};
+            window.L = {layerGroup: () => layer};
+            window.setHidden = value => {
+                Object.defineProperty(document, 'hidden', {value, configurable: true});
+                document.dispatchEvent(new Event('visibilitychange'));
+            };
+        }""")
+        page.add_script_tag(path=Path("airwatch/web/replay.js"))
+        page.evaluate("initReplay({on(){}, off(){}, closePopup(){}}); showTrack('abc123')")
+
+        def requests_after(ms):
+            page.clock.run_for(ms)
+            return page.evaluate("requests")
+
+        assert requests_after(15000) == 2
+        page.evaluate("setHidden(true)")
+        assert requests_after(60000) == 2
+        page.evaluate("setHidden(false)")
+        assert requests_after(0) == 3
+        # A brief switch away does not refresh before the next one is due.
+        page.evaluate("setHidden(true); setHidden(false)")
+        assert requests_after(14000) == 3
+        assert requests_after(1000) == 4
+        # Closing the replay drops a refresh that came due while hidden.
+        page.evaluate("setHidden(true)")
+        assert requests_after(15000) == 4
+        page.evaluate("showTrack(null); setHidden(false)")
+        assert requests_after(15000) == 4
+        browser.close()

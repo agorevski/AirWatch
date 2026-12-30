@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger("airwatch.enrichment")
 
 _CACHE_SECONDS = 60.0
+_MAX_CACHE_ENTRIES = 10_000
 
 
 @dataclass(slots=True)
@@ -62,6 +63,10 @@ class EnrichmentService:
             opensky=OpenSkyClient(enabled=bool(opensky_cfg.get("enabled", False))),
         )
 
+    async def close(self) -> None:
+        """Release network resources held by the enrichment clients."""
+        await self.opensky.close()
+
     async def enrich(self, aircraft: Aircraft) -> Aircraft:
         """Fill missing aircraft metadata when optional sources are available."""
         try:
@@ -90,6 +95,7 @@ class EnrichmentService:
     async def _metadata_for(self, aircraft: Aircraft) -> dict[str, str]:
         cache_key = (aircraft.icao or "").strip().lower()
         metadata: dict[str, str] = {}
+        cacheable = bool(cache_key)
         now = self._clock()
         cached = self._cache.get(cache_key) if cache_key else None
         if cached is not None and now < cached.expires_at:
@@ -104,15 +110,21 @@ class EnrichmentService:
 
             if aircraft.icao and (not aircraft.registration or not aircraft.aircraft_type):
                 _merge_missing(metadata, await self._safe_opensky_lookup(aircraft.icao))
+                # A paused lookup says nothing about this aircraft, so retry it
+                # as soon as OpenSky recovers.
+                cacheable = cacheable and not self.opensky.cooling_down
 
         registration = aircraft.registration or metadata.get("registration")
         if registration and not metadata.get("type"):
             _merge_missing(metadata, await self._safe_faa_registration_lookup(registration))
 
-        if cache_key:
+        if cacheable:
             if cache_hit and cached is not None:
                 cached.metadata = dict(metadata)
             else:
+                self._cache.pop(cache_key, None)
+                while len(self._cache) >= _MAX_CACHE_ENTRIES:
+                    del self._cache[next(iter(self._cache))]
                 self._cache[cache_key] = _CacheEntry(
                     dict(metadata),
                     self._clock() + _CACHE_SECONDS,

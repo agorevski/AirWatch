@@ -37,6 +37,9 @@ class ConsoleNotifier(Notifier):
             else use_color
         ) and "NO_COLOR" not in os.environ
 
+    def wants(self, detection: Detection) -> bool:
+        return self.suppressor is None or not self.suppressor.is_suppressed(detection)
+
     async def send_detection(self, detection: Detection, image_png: bytes | None = None) -> bool:
         if self.suppressor and not self.suppressor.should_send(detection):
             logger.info("Suppressed alert %s", detection.suppression_key())

@@ -1,20 +1,25 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+import airwatch.engine as engine_module
 from airwatch.cache.memory_store import InMemoryTrackStore
 from airwatch.config import config_from_dict
 from airwatch.detectors import build_detectors
 from airwatch.detectors.base import Detector
 from airwatch.engine import DetectionEngine
+from airwatch.geo import Geofence
 from airwatch.models import Track
 from airwatch.notifications.base import NullNotifier
+from airwatch.notifications.suppression import AlertSuppressor
 from airwatch.providers.base import ProviderPayloadError
 from airwatch.providers.mock import MockProvider
+from tests.conftest import make_detection
 
 
 async def test_engine_process_once_repeatedly_produces_detections_and_notifies(center):
@@ -228,3 +233,184 @@ async def test_live_scheduler_drains_archive_before_shutdown(aircraft_factory):
     await asyncio.wait_for(engine.run_forever(), timeout=3)
     engine.history.record.assert_called_once_with([observation], [])
     engine.insights.record.assert_called_once_with([observation], [], [])
+
+
+class RecordingNotifier(NullNotifier):
+    """Suppresses like the real sinks and lets tests script digest delivery."""
+
+    def __init__(self, suppressor=None):
+        super().__init__()
+        self.suppressor = suppressor or AlertSuppressor()
+        self.images = []
+        self.digests = []
+        self.on_digest = lambda: True
+
+    def wants(self, detection):
+        return not self.suppressor.is_suppressed(detection)
+
+    async def send_detection(self, detection, image_png=None):
+        if not self.suppressor.should_send(detection):
+            return False
+        self.suppressor.record(detection)
+        self.images.append(image_png)
+        return True
+
+    async def send_digest(self, text, image_png=None):
+        self.digests.append(text)
+        return self.on_digest()
+
+
+def _engine(notifier, **kwargs):
+    kwargs.setdefault("provider", AsyncMock(retry_after_seconds=0.0))
+    kwargs.setdefault("store", InMemoryTrackStore())
+    return DetectionEngine(config_from_dict({}), detectors=[], notifier=notifier, **kwargs)
+
+
+async def test_dispatch_renders_once_but_persists_every_same_key_detection():
+    render = Mock(return_value=b"png")
+    repository = AsyncMock()
+    notifier = RecordingNotifier()
+    engine = _engine(notifier, map_renderer=render, repository=repository)
+
+    assert await engine.dispatch([make_detection(), make_detection()]) == 1
+    assert await engine.dispatch([make_detection()]) == 0
+    assert render.call_count == 1
+    assert notifier.images == [b"png"]
+    assert repository.insert_detection.await_count == 3
+
+
+async def test_dispatch_null_notifier_accepts_without_rendering():
+    render = Mock(return_value=b"png")
+    notifier = NullNotifier()
+    engine = _engine(notifier, map_renderer=render)
+
+    assert await engine.dispatch([make_detection()]) == 1
+    assert len(notifier.sent) == 1
+    render.assert_not_called()
+
+
+async def test_dispatch_still_alerts_with_image_when_wants_raises():
+    notifier = RecordingNotifier()
+    notifier.wants = Mock(side_effect=RuntimeError("broken"))
+    engine = _engine(notifier, map_renderer=Mock(return_value=b"png"))
+
+    assert await engine.dispatch([make_detection()]) == 1
+    assert notifier.images == [b"png"]
+
+
+@pytest.mark.parametrize("failure", [False, OSError("offline")])
+async def test_failed_digest_keeps_state_and_success_keeps_arrivals_during_send(failure):
+    notifier = RecordingNotifier()
+    engine = _engine(notifier)
+    engine.recent_detections.append(make_detection())
+    engine._new_icaos = {"aaa111"}
+
+    def fail():
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+
+    notifier.on_digest = fail
+    assert await engine._emit_digest() is False
+
+    def succeed_while_polling():
+        engine._new_icaos.add("bbb222")
+        return True
+
+    notifier.on_digest = succeed_while_polling
+    assert await engine._emit_digest() is True
+    assert notifier.digests[0] == notifier.digests[1]
+    assert "AAA111" in notifier.digests[1]
+    assert "Total detections: **1**" in notifier.digests[1]
+
+    assert await engine._emit_digest() is True
+    assert "BBB222" in notifier.digests[2]
+    assert "AAA111" not in notifier.digests[2]
+    assert "Total detections: **0**" in notifier.digests[2]
+
+
+async def test_unsent_new_aircraft_stay_bounded_but_fully_counted(monkeypatch, aircraft_factory):
+    monkeypatch.setattr(engine_module, "_MAX_NEW_ICAOS", 2)
+    notifier = RecordingNotifier()
+    engine = _engine(notifier)
+    engine.provider.get_aircraft.return_value = [
+        aircraft_factory(icao=f"abc00{i}") for i in range(5)
+    ]
+    await engine.ingest()
+    assert len(engine._new_icaos) == 2
+
+    assert await engine._emit_digest() is True
+    assert "New aircraft observed: **5**" in notifier.digests[0]
+    assert await engine._emit_digest() is True
+    assert "New aircraft observed: none" in notifier.digests[1]
+
+
+async def test_failed_digest_is_retried_only_after_backoff(monkeypatch):
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(engine_module, "monotonic", lambda: clock.now)
+    monkeypatch.setattr(engine_module, "utcnow", lambda: datetime(2026, 1, 1, 23, tzinfo=UTC))
+    notifier = RecordingNotifier()
+    notifier.on_digest = lambda: False
+    engine = _engine(notifier)
+    queue = asyncio.Queue()
+    task = asyncio.create_task(engine._publisher(queue))
+
+    async def batch():
+        await queue.put(([], []))
+        while not queue.empty():
+            await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        return len(notifier.digests)
+
+    assert [await batch() for _ in range(3)] == [1, 1, 1]
+    clock.now += engine_module._DIGEST_RETRY_SECONDS
+    notifier.on_digest = lambda: True
+    assert await batch() == 2
+    clock.now += engine_module._DIGEST_RETRY_SECONDS
+    assert await batch() == 2
+    await queue.put(None)
+    await task
+
+
+async def test_prune_runs_hourly_and_retries_failures_sooner(monkeypatch, caplog):
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(engine_module, "monotonic", lambda: clock.now)
+    store = AsyncMock()
+    engine = _engine(NullNotifier(), store=store)
+
+    async def prune_after(seconds):
+        clock.now += seconds
+        await engine._prune_if_due()
+        return store.prune.await_count
+
+    assert await prune_after(0) == 1
+    assert await prune_after(3599) == 1
+    store.prune.side_effect = OSError("redis offline")
+    assert await prune_after(1) == 2
+    assert "track store prune failed" in caplog.text
+    assert await prune_after(299) == 2
+    store.prune.side_effect = None
+    assert await prune_after(1) == 3
+    assert await prune_after(3599) == 3
+
+
+async def test_geofence_added_during_evaluation_applies_to_the_next_one(center):
+    first = Geofence("First", center_lat=center[0], center_lon=center[1], radius_miles=5)
+    second = Geofence("Second", center_lat=center[0], center_lon=center[1], radius_miles=5)
+    engine = _engine(NullNotifier(), geofences=[first])
+    seen = []
+
+    def run(ctx):
+        seen.append(ctx.geofence.name)
+        if len(seen) == 1:
+            engine.add_geofence(second)
+        return []
+
+    engine.detectors = [SimpleNamespace(name="spy", run=run)]
+    track = Track(icao="abc123", points=[])
+    track.points.append(SimpleNamespace(latitude=center[0], longitude=center[1]))
+
+    engine._evaluate(track, 22, 6)
+    assert seen == ["First"]
+    engine._evaluate(track, 22, 6)
+    assert seen == ["First", "First", "Second"]

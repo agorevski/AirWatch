@@ -2,6 +2,7 @@
   'use strict';
 
   let map, panel, layers, request, frame, refresh;
+  let resume; // A live refresh that came due while the page was hidden.
   let replayTimer, lastBroadcast = -Infinity;
   function broadcast(time) {
     clearTimeout(replayTimer);
@@ -22,8 +23,12 @@
   function stop() {
     cancelAnimationFrame(frame);
     clearTimeout(refresh);
-    frame = refresh = null;
+    frame = refresh = resume = null;
   }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) resume?.();
+  });
 
   function close() {
     stop();
@@ -122,7 +127,11 @@
         clearTimeout(timeout);
       }
       if (!end && request === controller) {
-        refresh = setTimeout(() => load(null, true), 15000);
+        const update = () => load(null, true);
+        refresh = setTimeout(() => {
+          if (document.hidden) resume = update;
+          else update();
+        }, 15000);
       }
     }
     return load(end);

@@ -22,16 +22,6 @@ known_categories: set[str] = {
     "agricultural",
 }
 
-CATEGORY_EMOJI: dict[str, str] = {
-    "helicopter": "🚁",
-    "medevac": "🚑",
-    "news": "📰",
-    "military": "🪖",
-    "law_enforcement": "🚓",
-    "utility": "🛠️",
-    "agricultural": "🌾",
-}
-
 _HELICOPTER_TYPES = {
     "A109",
     "A119",

@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 from ..models import Detection, TrackPoint, clamp_confidence
-from ._common import ConfiguredDetector, build_detection, split_by_observation_gap
+from ._common import (
+    ConfiguredDetector,
+    build_detection,
+    duration_minutes,
+    longest_run,
+    split_by_observation_gap,
+)
 from .base import DetectionContext
 
 
@@ -21,25 +27,16 @@ class LowAltitudeLoiterDetector(ConfiguredDetector):
         min_duration_minutes = float(self._opt(ctx, "min_duration_minutes", 15.0))
         gap_limit = self._opt(ctx, "max_observation_gap_seconds", None)
 
-        best: list[TrackPoint] = []
-        for temporal_segment in split_by_observation_gap(ctx.track.points, gap_limit):
-            current: list[TrackPoint] = []
-            for point in temporal_segment:
-                if (
-                    point.altitude_ft is not None
-                    and point.ground_speed_kt is not None
-                    and point.altitude_ft < max_altitude_ft
-                    and point.ground_speed_kt < max_speed_kt
-                ):
-                    current.append(point)
-                    continue
-                if self._duration_minutes(current) > self._duration_minutes(best):
-                    best = current
-                current = []
-            if self._duration_minutes(current) > self._duration_minutes(best):
-                best = current
+        def is_low_and_slow(point: TrackPoint) -> bool:
+            return (
+                point.altitude_ft is not None
+                and point.ground_speed_kt is not None
+                and point.altitude_ft < max_altitude_ft
+                and point.ground_speed_kt < max_speed_kt
+            )
 
-        duration = self._duration_minutes(best)
+        best = longest_run(split_by_observation_gap(ctx.track.points, gap_limit), is_low_and_slow)
+        duration = duration_minutes(best)
         if len(best) < 2 or duration <= min_duration_minutes:
             return []
 
@@ -66,9 +63,3 @@ class LowAltitudeLoiterDetector(ConfiguredDetector):
             points=best,
         )
         return [detection] if detection else []
-
-    @staticmethod
-    def _duration_minutes(points: list[TrackPoint]) -> float:
-        if len(points) < 2:
-            return 0.0
-        return (points[-1].timestamp - points[0].timestamp).total_seconds() / 60.0

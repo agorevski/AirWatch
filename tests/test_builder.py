@@ -227,3 +227,49 @@ async def test_build_engine_cancellation_unwinds_repository_store_and_provider(m
 
     assert events == ["close:repository", "close:store", "close:provider"]
     assert provider.close_calls == store.close_calls == repository.close_calls == 1
+
+
+@pytest.mark.parametrize("build_fails", [False, True])
+async def test_enrichment_is_closed_exactly_once(monkeypatch, build_fails):
+    events: list[str] = []
+    enrichment = CloseSpy("enrichment", events)
+    _patch_basics(monkeypatch, CloseSpy("provider", events), CloseSpy("store", events))
+    monkeypatch.setattr(builder, "_build_enrichment", lambda config: enrichment)
+
+    def build_notifier(*args, **kwargs):
+        if build_fails:
+            raise RuntimeError("notifier failed")
+        return CloseSpy("notifier", events)
+
+    monkeypatch.setattr(builder, "build_notifier", build_notifier)
+
+    if build_fails:
+        with pytest.raises(RuntimeError, match="notifier failed"):
+            await builder.build_engine(_config(), use_maps=False)
+    else:
+        engine = await builder.build_engine(_config(), use_maps=False)
+        assert enrichment.close_calls == 0
+        await engine.close()
+
+    assert enrichment.close_calls == 1
+
+
+async def test_discord_created_geofence_reaches_running_engine(monkeypatch):
+    events: list[str] = []
+    captured = {}
+    _patch_basics(monkeypatch, CloseSpy("provider", events), CloseSpy("store", events))
+
+    def build_notifier(*args, services, **kwargs):
+        captured["services"] = services
+        return CloseSpy("notifier", events)
+
+    monkeypatch.setattr(builder, "build_notifier", build_notifier)
+    config = _config()
+    engine = await builder.build_engine(config, use_maps=False)
+
+    result = await captured["services"].create_geofence("New", 47.6, -122.3, 5.0)
+
+    assert result["name"] == "New"
+    assert [f.name for f in engine.geofences] == ["New"]
+    assert [f.name for f in config.geofences] == ["New"]
+    await engine.close()

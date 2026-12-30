@@ -31,6 +31,11 @@ from .recovery import WriteRecovery
 
 logger = logging.getLogger("airwatch.engine")
 
+_PRUNE_INTERVAL_SECONDS = 3600.0
+_PRUNE_RETRY_SECONDS = 300.0
+_DIGEST_RETRY_SECONDS = 900.0
+_MAX_NEW_ICAOS = 5000
+
 
 class DetectionEngine:
     """Orchestrates ingestion, detection and notification."""
@@ -70,7 +75,10 @@ class DetectionEngine:
         self._digest_start = 0
         #: every icao we have ever observed (for "new aircraft" digest metric)
         self._seen_icaos: set[str] = set()
-        self._new_icaos_today: set[str] = set()
+        #: new aircraft not yet reported by a digest; beyond the cap only a count is kept
+        self._new_icaos: set[str] = set()
+        self._new_icaos_overflow = 0
+        self._next_prune = 0.0
 
     # ----------------------------------------------------------------- ingest
     async def ingest(self) -> list[Aircraft]:
@@ -98,11 +106,22 @@ class DetectionEngine:
         for ac in positioned:
             if ac.icao not in self._seen_icaos:
                 self._seen_icaos.add(ac.icao)
-                self._new_icaos_today.add(ac.icao)
+                if len(self._new_icaos) < _MAX_NEW_ICAOS:
+                    self._new_icaos.add(ac.icao)
+                else:
+                    self._new_icaos_overflow += 1
         await self._writes.insert_tracks(positioned)
         return positioned
 
     # --------------------------------------------------------------- detection
+    def add_geofence(self, fence: Geofence) -> None:
+        """Start monitoring ``fence`` from the next track evaluation.
+
+        The list is replaced, never mutated, so worker threads iterating over
+        the previous one are unaffected.
+        """
+        self.geofences = [*self.geofences, fence]
+
     def _track_touches_geofence(self, track: Track, fence: Geofence) -> bool:
         return any(fence.contains(p.latitude, p.longitude) for p in track.points)
 
@@ -156,12 +175,19 @@ class DetectionEngine:
         return results
 
     # ------------------------------------------------------------- notification
+    def _wants_image(self, detection: Detection) -> bool:
+        try:
+            return self.notifier.wants(detection)
+        except Exception:
+            logger.warning("notifier pre-check failed for %s", detection.icao, exc_info=True)
+            return True
+
     async def dispatch(self, detections: list[Detection]) -> int:
         """Persist and notify each detection. Returns count actually sent."""
         sent = 0
         for det in detections:
             image: bytes | None = None
-            if self.map_renderer is not None:
+            if self.map_renderer is not None and self._wants_image(det):
                 try:
                     track = await self.store.get_track(det.icao)
                     fence = next(
@@ -226,12 +252,16 @@ class DetectionEngine:
 
         digest_sched = DigestScheduler(self.config.discord.digest_hour_utc)
         last_digest: datetime | None = None
+        next_attempt = 0.0
         while (batch := await queue.get()) is not None:
             try:
                 await self._publish(*batch)
-                if digest_sched.due(utcnow(), last_digest):
-                    await self._emit_digest()
-                    last_digest = utcnow()
+                now = utcnow()
+                if monotonic() >= next_attempt and digest_sched.due(now, last_digest):
+                    if await self._emit_digest():
+                        last_digest = now
+                    else:
+                        next_attempt = monotonic() + _DIGEST_RETRY_SECONDS
             except Exception:
                 logger.exception("publication failed; continuing")
 
@@ -256,10 +286,7 @@ class DetectionEngine:
                     logger.info("cycle produced %d detection(s)", len(dets))
             except Exception:
                 logger.exception("engine cycle failed; continuing")
-            try:
-                await self.store.prune()
-            except Exception:
-                logger.debug("prune failed", exc_info=True)
+            await self._prune_if_due()
             elapsed = monotonic() - cycle_start
             cooldown = getattr(self.provider, "retry_after_seconds", 0.0)
             delay = max(0.0, interval - elapsed, cooldown)
@@ -269,23 +296,55 @@ class DetectionEngine:
                 pass
         logger.info("engine stopped")
 
-    async def _emit_digest(self) -> None:
+    async def _prune_if_due(self) -> None:
+        """Prune at most hourly: on Redis this scans the whole keyspace."""
+        if monotonic() < self._next_prune:
+            return
+        delay = _PRUNE_INTERVAL_SECONDS
+        try:
+            await self.store.prune()
+        except Exception:
+            delay = _PRUNE_RETRY_SECONDS
+            logger.warning("track store prune failed; retrying in %ds", delay, exc_info=True)
+        self._next_prune = monotonic() + delay
+
+    async def _emit_digest(self) -> bool:
+        """Send the digest, consuming the state it reports only once delivered."""
         from .notifications.digest import build_daily_digest
 
-        text = build_daily_digest(
-            self.recent_detections[self._digest_start:],
-            tracks_summary={"new_aircraft": sorted(self._new_icaos_today)},
-        )
-        self._new_icaos_today.clear()
+        # Polling continues during the send, so consume only what was reported.
+        end = len(self.recent_detections)
+        new_icaos = set(self._new_icaos)
+        overflow = self._new_icaos_overflow
         try:
-            await self.notifier.send_digest(text)
+            text = build_daily_digest(
+                self.recent_detections[self._digest_start:end],
+                tracks_summary={
+                    "new_aircraft": new_icaos,
+                    "new_aircraft_count": len(new_icaos) + overflow,
+                },
+            )
+            sent = await self.notifier.send_digest(text)
         except Exception:
             logger.warning("failed to send digest", exc_info=True)
+            return False
+        if not sent:
+            logger.info("digest not sent; keeping its contents for the next attempt")
+            return False
+        self._new_icaos -= new_icaos
+        self._new_icaos_overflow -= overflow
         # Keep the replay markers available across the daily digest boundary.
-        self._digest_start = len(self.recent_detections)
+        self._digest_start = end
+        return True
 
     async def close(self) -> None:
-        for closer in (self.provider, self.store, self.notifier, self.repository):
+        for closer in (
+            self.provider,
+            self.store,
+            self.notifier,
+            self.enrichment,
+            self.repository,
+        ):
             if closer is not None and hasattr(closer, "close"):
                 try:
                     await closer.close()

@@ -252,7 +252,7 @@ async def _cmd_detections(args: argparse.Namespace) -> int:
             print("No detections found.")
         for r in rows:
             print(f"[{r.get('last_seen')}] {r.get('detection_type'):16} "
-                  f"{r.get('aircraft_icao')} conf={r.get('confidence')}% "
+                  f"{r.get('icao')} conf={r.get('confidence')}% "
                   f"@ {r.get('geofence_name')}")
     finally:
         await repo.close()

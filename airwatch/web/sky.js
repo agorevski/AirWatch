@@ -68,6 +68,7 @@
   async function load(url, target, render) {
     request?.abort();
     const controller = request = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
     target.textContent = 'Loading…';
     try {
       const response = await fetch(url, {signal: controller.signal, cache: 'no-store'});
@@ -80,6 +81,8 @@
       if (request !== controller) return;
       target.replaceChildren(node('p', 'History unavailable.'),
         button('Retry', () => load(url, target, render)));
+    } finally {
+      clearTimeout(timeout);
     }
   }
 
